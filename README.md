@@ -47,6 +47,7 @@ for your edits.
 
 ```sh
 vidjutsu templates                       # shot list templates: talking_head, ai_drama, yours
+vidjutsu ingest take*.mp4 sfx/*.wav https://cdn.example/music.mp3 --project film  # every file in one step, prints media ids
 vidjutsu init drama --template ai_drama  # a project whose shot list starts with those columns
 vidjutsu shot-list film                  # the plan: columns, scenes, shots and their takes
 vidjutsu shot-list shot film sh_hook     # one shot with every column's value
