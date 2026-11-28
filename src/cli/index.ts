@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DEFAULT_BASE_URL, VidJutsu, VidJutsuError, type BugReport, type Json, type JsonObject, type StartedJob } from "../client";
 import { GRAPHICS_HELP, graphics } from "./graphics";
+import { checkSources, ingestAll } from "./ingest";
 import { PUBLISHING_HELP, accounts, post } from "./publishing";
 import { VERSION } from "./version";
 
@@ -28,8 +29,10 @@ Account
   billing portal                     Your saved card and payment receipts
 
 Media
-  upload <file> [--name <name>] [--project <p>]   Upload a file straight to storage
-  ingest <https-url> [--name <name>] [--project <p>]
+  ingest <file or https-url...> [--project <p>] [--concurrency <n>]
+                                     Add files (uploaded straight to storage) and links to your
+                                     library in one step; prints each one's media and sound ids
+  upload <file> [--name <name>] [--project <p>]   Upload one file under another name
   url <hash> [--ttl <seconds>]       A time-limited download link
   preview <hash> [--project <p>] [--no-wait]      Make (or read) its proxy, filmstrip and waveform
   transcript <hash> [--project <p>] [--no-wait]   Make (or read) its transcript
@@ -333,10 +336,20 @@ async function run(argv: string[]) {
       say(`Uploading ${file}...`);
       return print(await client().upload(name, new Uint8Array(readFileSync(file)), { project: flag(args, "project") }));
     }
-    case "ingest":
-      return print(
-        await client().ingestUrl(need(rest[0], "https URL"), flag(args, "name"), undefined, { project: flag(args, "project") }),
-      );
+    case "ingest": {
+      const problem = checkSources(rest);
+      if (problem) fail(problem);
+      const concurrency = flag(args, "concurrency");
+      if (concurrency !== undefined && !(Number(concurrency) >= 1 && Number(concurrency) <= 8)) fail("--concurrency is 1 to 8");
+      const rows = await ingestAll(client(), rest, {
+        project: flag(args, "project"),
+        concurrency: concurrency ? Number(concurrency) : undefined,
+        say,
+      });
+      print(rows);
+      if (rows.some((row) => !row.ok)) process.exitCode = 1;
+      return;
+    }
     case "url": {
       const ttl = flag(args, "ttl");
       return print(await client().mediaUrl(need(rest[0], "hash"), ttl ? Number(ttl) : undefined));
