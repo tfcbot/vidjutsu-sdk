@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VidJutsu } from "../src/client";
+import { VidJutsu, VidJutsuError } from "../src/client";
 import { isoTime, scheduleBody } from "../src/cli/publishing";
 
 type Call = { url: string; method: string; body?: unknown };
@@ -18,6 +18,49 @@ function fake(answer: (call: Call) => Response = () => Response.json({})) {
 }
 
 describe("publishing SDK", () => {
+  test("social engagement maps to the gateway, encodes handles, and sends only explicit scopes", async () => {
+    const stats = { followers: null, net_follower_change: 3, from_date: "2026-11-01", to_date: "2026-11-30" };
+    const messages = { items: [{ direction: "incoming" as const, text: "Hi", sender_name: null, created_at: null }], next_cursor: "more/+" };
+    const link = { url: "https://connect.test/reconnect", platform: "youtube", expires_at: 1234 };
+    const { calls, client } = fake(({ url }) => {
+      if (url.endsWith("/stats")) return Response.json(stats);
+      if (url.includes("/inbox/messages")) return Response.json(messages);
+      if (url.endsWith("/connect")) return Response.json(link);
+      return Response.json(url.endsWith("/reply") ? { sent: true } : { items: [], next_cursor: null });
+    });
+    const account = "sa/1";
+    await client.createKey("existing default");
+    await client.createKey("analytics and replies", { scopes: ["social_read", "social_reply"] });
+    expect(await client.reconnectAccount(account, { return_to: "app" })).toEqual(link);
+    expect(await client.accountStats(account)).toEqual(stats);
+    await client.inboxThreads(account, { limit: 10 });
+    expect(await client.inboxMessages(account, "thread/+", { cursor: "next?=" })).toEqual(messages);
+    expect(await client.replyToThread(account, { conversation_id: "thread/+", text: "Hello", idempotency_key: "r1" })).toEqual({ sent: true });
+    await client.commentPosts(account);
+    await client.postComments(account, "post/&", { limit: 3 });
+    expect(await client.replyToComment(account, { post_id: "post/&", comment_id: "comment/+", text: "Thanks", idempotency_key: "r2" })).toEqual({ sent: true });
+    expect(calls.map(({ url, method, body }) => [method, url.replace("https://api.test", ""), body])).toEqual([
+      ["POST", "/keys", { name: "existing default" }],
+      ["POST", "/keys", { name: "analytics and replies", scopes: ["social_read", "social_reply"] }],
+      ["POST", "/social-accounts/connect", { social_account_id: account, return_to: "app" }],
+      ["GET", "/social-accounts/sa%2F1/stats", undefined],
+      ["GET", "/social-accounts/sa%2F1/inbox/threads?limit=10", undefined],
+      ["GET", "/social-accounts/sa%2F1/inbox/messages?conversation_id=thread%2F%2B&cursor=next%3F%3D", undefined],
+      ["POST", "/social-accounts/sa%2F1/inbox/reply", { conversation_id: "thread/+", text: "Hello", idempotency_key: "r1" }],
+      ["GET", "/social-accounts/sa%2F1/comment-posts", undefined],
+      ["GET", "/social-accounts/sa%2F1/comments?post_id=post%2F%26&limit=3", undefined],
+      ["POST", "/social-accounts/sa%2F1/comments/reply", { post_id: "post/&", comment_id: "comment/+", text: "Thanks", idempotency_key: "r2" }],
+    ]);
+  });
+
+  test("platform restrictions and API errors surface without automatic retries", async () => {
+    const { calls, client } = fake(() => Response.json({ code: "conflict", reason: "unsupported_operation", message: "YouTube does not have a private inbox." }, { status: 409 }));
+    const result = client.replyToThread("youtube_account", { conversation_id: "opaque", text: "Hi" });
+    await expect(result).rejects.toBeInstanceOf(VidJutsuError);
+    await expect(result).rejects.toMatchObject({ status: 409, code: "conflict", body: { reason: "unsupported_operation" } });
+    expect(calls).toHaveLength(1);
+  });
+
   test("each publishing operation has its method, path and body", async () => {
     const { calls, client } = fake();
     await client.connectAccount("tiktok", { return_to: "page" });

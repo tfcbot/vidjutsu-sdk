@@ -231,20 +231,71 @@ export function graphicsText(path: string, data: Uint8Array): string | undefined
 
 /** The platforms an account can be connected on. */
 export type Platform = "tiktok" | "instagram" | "youtube";
+export type ConnectOptions = { return_to?: "app" | "page" };
+export type SocialConnectLink = JsonObject & { url: string; handoff_url?: string; expires_at: Json; platform: Platform; next?: Json };
 /** A social account connected to VidJutsu, posted to with schedulePost. */
 export type SocialAccount = JsonObject & {
   id: string;
   platform: Platform;
   handle: string;
   display_name?: string | null;
-  /** `connected`, or a state that needs the person (follow reconnect_url). */
+  /** `connected`, or a state that needs the person. */
   state: string;
   /** Posts to this account wait as pending_approval until approvePost. */
   approve_before_posting: boolean;
   connected_at: Json;
-  /** Present when the platform needs the person to sign in again. */
+  /** If true, pass this account's id to reconnectAccount. */
+  reconnectable?: boolean;
+  /** Retained for compatibility with older responses. */
   reconnect_url?: string;
 };
+/** Account-level analytics, not individual post stats. Missing measurements are null. */
+export type SocialAccountStats = JsonObject & {
+  followers: number | null;
+  net_follower_change: number | null;
+  from_date: string;
+  to_date: string;
+};
+/** Use the same limit (1–50) when passing next_cursor to retrieve the next page. */
+export type SocialPageOptions = { cursor?: string; limit?: number };
+export type SocialPage<T> = JsonObject & { items: T[]; next_cursor: string | null };
+export type InboxThread = JsonObject & {
+  conversation_id: string;
+  participant_name: string | null;
+  last_message: string | null;
+  updated_at: string | null;
+  unread_count: number | null;
+};
+export type InboxMessage = JsonObject & {
+  direction: "incoming" | "outgoing";
+  text: string | null;
+  sender_name: string | null;
+  created_at: string | null;
+};
+export type CommentPost = JsonObject & {
+  post_id: string;
+  text: string | null;
+  published_at: string | null;
+  comment_count: number | null;
+};
+export type SocialComment = JsonObject & {
+  comment_id: string | null;
+  text: string | null;
+  author: string | null;
+  created_at: string | null;
+  reply_count: number | null;
+  can_reply: boolean;
+};
+export type SocialReply = {
+  text: string;
+  /** Reuse the key with the same reply to retry safely within 24 hours. */
+  idempotency_key?: string;
+};
+type InboxThreadsPage = SocialPage<InboxThread>;
+type InboxMessagesPage = SocialPage<InboxMessage>;
+type CommentPostsPage = SocialPage<CommentPost>;
+type SocialCommentsPage = SocialPage<SocialComment>;
+type SocialReplyResult = JsonObject & { sent: true };
 /**
  * Where a post is: pending_approval (an account has approval on), scheduled,
  * publishing, published, partial (some accounts failed), failed, canceled, or
@@ -415,8 +466,9 @@ export class VidJutsu {
   entitlements() {
     return this.request("GET", "/entitlements");
   }
-  createKey(name: string) {
-    return this.request("POST", "/keys", { name });
+  /** Explicit scopes are required for account analytics, inbox, and comment access. */
+  createKey(name: string, options: { scopes?: string[] } = {}) {
+    return this.request("POST", "/keys", { name, ...options });
   }
   listKeys() {
     return this.request("GET", "/keys");
@@ -853,12 +905,16 @@ export class VidJutsu {
    * to sign in to the platform. `return_to` says where the browser lands
    * after: "page" (a plain page, the default) or "app" (the web app's accounts settings).
    */
-  connectAccount(platform: Platform, options: { return_to?: "app" | "page" } = {}) {
-    return this.request<JsonObject & { url: string; handoff_url?: string; expires_at: Json; platform: Platform; next?: Json }>(
+  connectAccount(platform: Platform, options: ConnectOptions = {}) {
+    return this.request<SocialConnectLink>(
       "POST",
       "/social-accounts/connect",
       { platform, ...options },
     );
+  }
+  /** Open the consent link for an account with reconnectable: true. The account keeps its id. */
+  reconnectAccount(socialAccountId: string, options: ConnectOptions = {}) {
+    return this.request<SocialConnectLink>("POST", "/social-accounts/connect", { social_account_id: socialAccountId, ...options });
   }
   /** The social accounts you have connected. */
   socialAccounts() {
@@ -898,6 +954,36 @@ export class VidJutsu {
   /** A post's numbers on each account: views, likes, comments, shares, saves, impressions and reach. */
   postStats(postId: string) {
     return this.request<JsonObject & { stats: PostStat[] }>("GET", `/posts/${seg(postId)}/stats`);
+  }
+  /** Account-level analytics for Instagram, TikTok, or YouTube. Requires social_read. */
+  accountStats(socialAccountId: string) {
+    return this.request<SocialAccountStats>("GET", `/social-accounts/${seg(socialAccountId)}/stats`);
+  }
+  /** Existing private conversations on eligible Instagram/TikTok accounts; YouTube has no DMs. */
+  inboxThreads(socialAccountId: string, options: SocialPageOptions = {}) {
+    return this.request<InboxThreadsPage>("GET", `/social-accounts/${seg(socialAccountId)}/inbox/threads${query(options)}`);
+  }
+  /** Read messages in a conversation returned by inboxThreads for the same account. */
+  inboxMessages(socialAccountId: string, conversationId: string, options: SocialPageOptions = {}) {
+    const params = { conversation_id: conversationId, ...options };
+    return this.request<InboxMessagesPage>("GET", `/social-accounts/${seg(socialAccountId)}/inbox/messages${query(params)}`);
+  }
+  /** Reply to an existing conversation, subject to the platform's reply window. Requires social_reply. */
+  replyToThread(socialAccountId: string, body: SocialReply & { conversation_id: string }) {
+    return this.request<SocialReplyResult>("POST", `/social-accounts/${seg(socialAccountId)}/inbox/reply`, body);
+  }
+  /** Posts on this account with comments available through the platform, even if not made by VidJutsu. */
+  commentPosts(socialAccountId: string, options: SocialPageOptions = {}) {
+    return this.request<CommentPostsPage>("GET", `/social-accounts/${seg(socialAccountId)}/comment-posts${query(options)}`);
+  }
+  /** Read public comments on a post returned by commentPosts, not a scheduled-post id. */
+  postComments(socialAccountId: string, postId: string, options: SocialPageOptions = {}) {
+    const params = { post_id: postId, ...options };
+    return this.request<SocialCommentsPage>("GET", `/social-accounts/${seg(socialAccountId)}/comments${query(params)}`);
+  }
+  /** Publish a reply to a comment with can_reply: true. Requires social_reply. */
+  replyToComment(socialAccountId: string, body: SocialReply & { post_id: string; comment_id: string }) {
+    return this.request<SocialReplyResult>("POST", `/social-accounts/${seg(socialAccountId)}/comments/reply`, body);
   }
 
   // ---- Motion graphics ----
