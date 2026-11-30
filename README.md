@@ -191,6 +191,7 @@ REST operations, and the SDK has one method for each:
 | Working together | `events`, `set_presence`, `working_on`, `comments`, `add_comment`, `resolve_comment`, `delete_comment` |
 | Renders | `render`, `render_status`, `cancel_render`, `captions` |
 | Publishing | `connect_account`, `social_accounts`, `update_social_account`, `disconnect_account`, `schedule_post`, `posts`, `get_post`, `reschedule_post`, `cancel_post`, `approve_post`, `post_stats` |
+| Social engagement | `account_stats`, `inbox_threads`, `inbox_messages`, `reply_to_thread`, `comment_posts`, `post_comments`, `reply_to_comment` |
 | Bug reports | `report_bug` (only the VidJutsu team can read reports) |
 
 | Account | `account`, `create_account`, `usage`, `wallet`, `entitlements`, `create_key`, `list_keys`, `revoke_key`, `billing_checkout`, `billing_top_up`, `billing_auto_top_up`, `billing_portal` |
@@ -224,6 +225,33 @@ for await (const { event, data } of client.stream("film")) {
 
 Errors are `VidJutsuError` with the API's `code` and `message`. A 402 also
 carries `fixUrl`, the link that fixes it (sign-up, top-up or plan upgrade).
+
+### Social analytics and engagement
+
+Get the account ID from `socialAccounts()`. Use a key with `social_read` for
+account analytics, comments, and messages, and `social_reply` only when you
+need to send replies. These scopes must be granted explicitly; an existing
+editing or publishing key does not gain them on upgrade. To create a scoped
+key from a credential allowed to manage keys, call
+`createKey("Social reporting", { scopes: ["social_read"] })`.
+
+```ts
+const stats = await client.accountStats(accountId);
+const posts = await client.commentPosts(accountId, { limit: 10 });
+const firstPost = posts.items[0];
+if (firstPost) {
+  const comments = await client.postComments(accountId, firstPost.post_id);
+  console.log(stats.followers, comments.items);
+}
+```
+
+For eligible Instagram and TikTok accounts, use `inboxThreads` and
+`inboxMessages` to read existing conversations; YouTube has no DMs. Pass
+`next_cursor` as `cursor` with the same limit. Use IDs from their own
+account and list. Send replies with `replyToThread` or `replyToComment`,
+reusing the same `idempotency_key` if retrying the same reply within 24 hours.
+If `socialAccounts()` marks an account as `reconnectable`, open the link
+from `reconnectAccount(accountId)` to reconnect it without changing its ID.
 
 ## Release
 
