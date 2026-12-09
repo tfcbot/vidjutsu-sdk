@@ -11,6 +11,7 @@ import { DEFAULT_BASE_URL, VidJutsu, VidJutsuError, type BugReport, type Json, t
 import { GRAPHICS_HELP, graphics } from "./graphics";
 import { checkSources, ingestAll } from "./ingest";
 import { PUBLISHING_HELP, accounts, post } from "./publishing";
+import { tagFlags, tags } from "./tags";
 import { VERSION } from "./version";
 
 const HELP = `vidjutsu ${VERSION}: video editing for agents, in the cloud.
@@ -38,8 +39,15 @@ Media
   transcript <hash> [--project <p>] [--no-wait]   Make (or read) its transcript
 
 Projects
-  projects [--limit <n>] [--cursor <c>]           Your projects, most recently changed first
-  init <project> [--template <id>]   Create a project; its shot list columns come from the template
+  projects [--limit <n>] [--cursor <c>] [--tag <key=value>]... [--search <text>]
+                                     Your projects, most recently changed first (best match first with
+                                     --search). Repeat --tag to filter: every key must match, any of a
+                                     key's values; key=* means any value, key=ac* a value starting with ac
+  init <project> [--template <id>] [--tag <key=value>]...
+                                     Create a project; its shot list columns come from the template;
+                                     each --tag puts a label on it
+  tags set <project> <key=value>... [--replace] | tags rm <project> <key>... | tags list [--key <k>] [--prefix <p>]
+                                     Label projects (client=acme) and see the labels in use
   show <project> [--revision <r>]    Its timeline, and who is in it right now
   head <project>                     Its head revision, without the timeline
   edit <project> <ops.json | -> [--summary <line>]
@@ -105,24 +113,29 @@ Environment: VIDJUTSU_API_KEY (else the saved key), VIDJUTSU_API_URL (default ${
 VIDJUTSU_CLIENT (the name history and Activity show for you, e.g. "Claude Code").
 MCP: point your agent at ${DEFAULT_BASE_URL}/mcp.`;
 
-type Args = { positional: string[]; flags: Record<string, string | true> };
+type Args = { positional: string[]; flags: Record<string, string | true>; all?: Record<string, string[]> };
 
 function parse(argv: string[]): Args {
   const positional: string[] = [];
   const flags: Record<string, string | true> = {};
+  const all: Record<string, string[]> = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg.startsWith("--")) {
-      const [key, inline] = arg.slice(2).split("=", 2) as [string, string | undefined];
+      const eq = arg.indexOf("=");
+      const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      const inline = eq === -1 ? undefined : arg.slice(eq + 1);
       const next = argv[i + 1];
       if (inline !== undefined) flags[key] = inline;
       else if (next !== undefined && !next.startsWith("--") && !BOOLEAN.has(key)) {
         flags[key] = next;
         i++;
       } else flags[key] = true;
+      const given = flags[key];
+      if (typeof given === "string") (all[key] ??= []).push(given);
     } else positional.push(arg);
   }
-  return { positional, flags };
+  return { positional, flags, all };
 }
 const BOOLEAN = new Set(["no-wait", "help", "version", "follow", "on", "off", "clear", "dry-run", "captions", "resolve", "replace", "keep"]);
 
@@ -369,9 +382,20 @@ async function run(argv: string[]) {
       );
     }
     case "projects":
-      return print(await client().listProjects({ cursor: flag(args, "cursor"), limit: int(args, "limit") }));
+      return print(
+        await client().listProjects({
+          cursor: flag(args, "cursor"),
+          limit: int(args, "limit"),
+          tags: tagFlags(args, fail, true),
+          search: flag(args, "search"),
+        }),
+      );
     case "init":
-      return print(await client().init(need(rest[0], "project"), { template: flag(args, "template") }));
+      return print(
+        await client().init(need(rest[0], "project"), { template: flag(args, "template"), tags: tagFlags(args, fail, false) }),
+      );
+    case "tags":
+      return tags(rest, args, { client, print, say, fail, need, flag });
     case "show":
       return print(await client().show(need(rest[0], "project"), { revision: flag(args, "revision") }));
     case "head":

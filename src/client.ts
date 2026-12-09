@@ -47,6 +47,22 @@ export interface ClientOptions {
 }
 
 /** Query parameters: undefined values are left out. */
+export type ListProjectsOptions = {
+  cursor?: string;
+  limit?: number;
+  /** Tag filter: all keys must match; any of a key's values. `"*"` = any value, `"ac*"` = starts with `ac`. */
+  tags?: Record<string, string | string[]>;
+  /** Free text matched against project names and tags. */
+  search?: string;
+};
+/** A project's tags, one value per key. */
+export type ProjectTags = JsonObject & { project: string; tags: Record<string, string> };
+/** A page of projects; every row carries `tags`. Pass `next_cursor` as cursor for the next page. */
+export type ProjectList = JsonObject & { next_cursor?: string | null };
+export type TagList = JsonObject & {
+  tags: { key: string; values: { value: string; projects: number }[]; projects: number }[];
+};
+
 export type Query = Record<string, string | number | boolean | undefined>;
 
 export class VidJutsuError extends Error {
@@ -573,17 +589,49 @@ export class VidJutsu {
 
   // ---- Projects ----
 
-  /** Your projects, most recently changed first. Pass next_cursor as cursor for the next page. */
-  listProjects(options: { cursor?: string; limit?: number } = {}) {
-    return this.request("GET", `/projects${query(options)}`);
+  /**
+   * Your projects, most recently changed first (best match first with `search`). Pass next_cursor as
+   * cursor for the next page. Every row carries its `tags`.
+   *
+   * `tags` filters by tag: all the keys must match, and any of the values given for one key.
+   * A value is matched ignoring case; `"*"` means the key has any value, `"ac*"` a value starting with `ac`.
+   * `search` is free text matched against project names and tags.
+   */
+  listProjects(options: ListProjectsOptions = {}): Promise<ProjectList> {
+    const { tags, ...rest } = options;
+    return this.request("GET", `/projects${query(rest, tagParams(tags))}`);
+  }
+  /**
+   * Set or remove tags on a project. Each key given is set; `null` removes that key. With
+   * `replace: true` the given tags become the project's whole set.
+   */
+  setProjectTags(
+    project: string,
+    tags: Record<string, string | null>,
+    options: { replace?: boolean } = {},
+  ): Promise<ProjectTags> {
+    return this.request("POST", `/projects/${seg(project)}/tags`, {
+      tags,
+      ...(options.replace === undefined ? {} : { replace: options.replace }),
+    });
+  }
+  /** Every tag key you use, its values and how many projects have each. `prefix` needs `key`. */
+  listTags(options: { key?: string; prefix?: string } = {}): Promise<TagList> {
+    return this.request("GET", `/tags${query(options)}`);
   }
   /**
    * Create a project. `template` is the shot list template its columns come from
    * (default `talking_head`; see `templates()`). The answer's `shot_list` says which.
    */
-  init(project: string, options: { template?: string; idempotencyKey?: string } | string = {}) {
-    const { template, idempotencyKey } = typeof options === "string" ? { template: undefined, idempotencyKey: options } : options;
-    return this.request("POST", "/projects", { project, ...(template ? { template } : {}), idempotency_key: idempotencyKey });
+  init(project: string, options: { template?: string; idempotencyKey?: string; tags?: Record<string, string> } | string = {}) {
+    const { template, idempotencyKey, tags } =
+      typeof options === "string" ? { template: undefined, idempotencyKey: options, tags: undefined } : options;
+    return this.request("POST", "/projects", {
+      project,
+      ...(template ? { template } : {}),
+      ...(tags && Object.keys(tags).length ? { tags } : {}),
+      idempotency_key: idempotencyKey,
+    });
   }
   /** The current timeline (or an earlier revision), with who is in the project right now (presence, working_on). */
   show(project: string, options: { revision?: string } = {}) {
@@ -1123,11 +1171,21 @@ function seg(value: string): string {
   return encodeURIComponent(value);
 }
 
-function query(values: Query): string {
+/** Repeated `tag=key:value` pairs, one per value. */
+function tagParams(tags: Record<string, string | string[]> | undefined): [string, string][] {
+  const pairs: [string, string][] = [];
+  for (const [key, value] of Object.entries(tags ?? {})) {
+    for (const one of Array.isArray(value) ? value : [value]) pairs.push(["tag", `${key}:${one}`]);
+  }
+  return pairs;
+}
+
+function query(values: Query, extra: [string, string][] = []): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
   }
+  for (const [key, value] of extra) params.append(key, value);
   const text = params.toString();
   return text ? `?${text}` : "";
 }

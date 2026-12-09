@@ -32,7 +32,7 @@ export const GRAPHICS_HELP = `Motion graphics (HTML scenes drawn frame by frame;
   graphics ws restore <ws> <bundle>  Go back to an earlier bundle (from ws ls history)
                                      Workspace writes take --expected-bundle <bundle> (409 if it moved on)`;
 
-type Args = { positional: string[]; flags: Record<string, string | true> };
+type Args = { positional: string[]; flags: Record<string, string | true>; all?: Record<string, string[]> };
 export type Cli = {
   client: () => VidJutsu;
   print: (value: unknown) => void;

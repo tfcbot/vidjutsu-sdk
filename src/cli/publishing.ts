@@ -21,7 +21,7 @@ export const PUBLISHING_HELP = `Publishing (TikTok, Instagram, YouTube)
   post get <post_id> | post cancel <post_id> | post stats <post_id>
   post reschedule <post_id> --at <ISO time | now>`;
 
-type Args = { positional: string[]; flags: Record<string, string | true> };
+type Args = { positional: string[]; flags: Record<string, string | true>; all?: Record<string, string[]> };
 
 const PLATFORMS = new Set<Platform>(["tiktok", "instagram", "youtube"]);
 const STATES = new Set<PostState>([
