@@ -260,3 +260,53 @@ describe("VidJutsu", () => {
     expect(JSON.parse(calls[0]!.body as string)).toEqual({ expected_revision: 0, episode: { schemaVersion: 2, groups: [] }, replace: true });
   });
 });
+
+describe("project tags", () => {
+  test("listProjects sends one tag param per value, encoded, plus search", async () => {
+    const { calls, fetcher } = fake(() => json({ projects: [] }));
+    const api = new VidJutsu({ apiKey: "k", baseUrl: "https://api.test", fetch: fetcher });
+    await api.listProjects({ limit: 5, tags: { client: ["acme", "big co: 1"], series: "*" }, search: "a b" });
+    const url = new URL(calls[0]!.url);
+    expect(url.pathname).toBe("/projects");
+    expect(url.searchParams.getAll("tag")).toEqual(["client:acme", "client:big co: 1", "series:*"]);
+    expect(url.searchParams.get("search")).toBe("a b");
+    expect(url.searchParams.get("limit")).toBe("5");
+    expect(calls[0]!.url).toContain("tag=client%3Abig+co%3A+1");
+    expect(calls[0]!.url).toContain("tag=client%3Aacme&tag=client%3Abig");
+  });
+
+  test("listProjects without tags keeps the old URL", async () => {
+    const { calls, fetcher } = fake(() => json({ projects: [] }));
+    await new VidJutsu({ baseUrl: "https://api.test", fetch: fetcher }).listProjects();
+    expect(calls[0]!.url).toBe("https://api.test/projects");
+  });
+
+  test("setProjectTags posts tags, and replace only when asked", async () => {
+    const { calls, fetcher } = fake(() => json({ project: "my film", tags: { client: "acme" } }));
+    const api = new VidJutsu({ baseUrl: "https://api.test", fetch: fetcher });
+    await api.setProjectTags("my film", { client: "acme", old: null });
+    await api.setProjectTags("my film", { client: "acme" }, { replace: true });
+    expect(calls[0]!.method).toBe("POST");
+    expect(calls[0]!.url).toBe("https://api.test/projects/my%20film/tags");
+    expect(JSON.parse(calls[0]!.body as string)).toEqual({ tags: { client: "acme", old: null } });
+    expect(JSON.parse(calls[1]!.body as string)).toEqual({ tags: { client: "acme" }, replace: true });
+  });
+
+  test("listTags sends key and prefix", async () => {
+    const { calls, fetcher } = fake(() => json({ tags: [] }));
+    const api = new VidJutsu({ baseUrl: "https://api.test", fetch: fetcher });
+    await api.listTags();
+    await api.listTags({ key: "client", prefix: "ac me" });
+    expect(calls[0]!.url).toBe("https://api.test/tags");
+    expect(calls[1]!.url).toBe("https://api.test/tags?key=client&prefix=ac+me");
+  });
+
+  test("init passes tags only when given", async () => {
+    const { calls, fetcher } = fake(() => json({}));
+    const api = new VidJutsu({ baseUrl: "https://api.test", fetch: fetcher });
+    await api.init("film");
+    await api.init("film", { tags: { client: "acme" } });
+    expect(JSON.parse(calls[0]!.body as string)).not.toHaveProperty("tags");
+    expect(JSON.parse(calls[1]!.body as string)).toMatchObject({ project: "film", tags: { client: "acme" } });
+  });
+});

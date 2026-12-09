@@ -172,6 +172,35 @@ Check `post get` for `published` and each target's live `url`, or for `partial`,
 `failed`, or `canceled` results. VidJutsu enforces authorization and platform
 requirements server-side; `--at now` does not bypass them.
 
+## Tags
+
+Label projects with `key: value` tags (a project has one value per key; keys are
+lowercase letters, digits, `_`, `.` or `-`) and find them again by tag.
+
+```sh
+vidjutsu init film --tag client=acme --tag series=evergreen
+vidjutsu tags set film status=review            # adds or changes; other tags stay
+vidjutsu tags set film client=acme --replace    # these become the whole set
+vidjutsu tags rm film status
+vidjutsu tags list [--key client] [--prefix ac]  # the tags in use and how many projects have each
+vidjutsu projects --tag client=acme --tag client=globex --tag series=*
+vidjutsu projects --search evergreen
+```
+
+Filters match every key, and any of the values given for one key. Values match
+ignoring case; `*` means any value and `ac*` a value starting with `ac`.
+
+```ts
+await client.init("film", { tags: { client: "acme" } });
+await client.setProjectTags("film", { status: "review", draft: null }); // null removes a tag
+await client.setProjectTags("film", { client: "acme" }, { replace: true });
+const { tags } = await client.listTags({ key: "client" });
+const page = await client.listProjects({
+  tags: { client: ["acme", "globex"], series: "*" },
+  search: "evergreen",
+});
+```
+
 ## Agents (MCP)
 
 Point any MCP client at `https://api.vidjutsu.ai/mcp`. It signs in with OAuth,
@@ -181,7 +210,7 @@ REST operations, and the SDK has one method for each:
 | Area | Tools |
 | --- | --- |
 | Media | `ingest`, `create_upload`, `complete_upload`, `abort_upload`, `media_url`, `make_preview`, `media_preview`, `make_transcript`, `media_transcript` |
-| Projects | `list_projects`, `init`, `import_timeline`, `show`, `head`, `edit`, `level`, `timeline_words`, `files`, `search_words` |
+| Projects | `list_projects`, `init`, `set_project_tags`, `list_tags`, `import_timeline`, `show`, `head`, `edit`, `level`, `timeline_words`, `files`, `search_words` |
 | History | `history`, `undo`, `restore` |
 | Shot list | `shot_list`, `get_shot`, `shot_list_edit`, `shot_list_import`, `templates`, `save_template`, `delete_template` |
 | Layouts | `layouts`, `save_layout`, `delete_layout`, `apply_layout` |
