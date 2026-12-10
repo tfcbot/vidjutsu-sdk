@@ -10,7 +10,7 @@ import { pipeline } from "node:stream/promises";
 import { DEFAULT_BASE_URL, VidJutsu, VidJutsuError, type BugReport, type Json, type JsonObject, type StartedJob } from "../client";
 import { GRAPHICS_HELP, graphics } from "./graphics";
 import { checkSources, ingestAll } from "./ingest";
-import { PUBLISHING_HELP, accounts, post } from "./publishing";
+import { PUBLISHING_COMMANDS, PUBLISHING_HELP, publishing } from "./publishing";
 import { tagFlags, tags } from "./tags";
 import { VERSION } from "./version";
 
@@ -137,7 +137,7 @@ function parse(argv: string[]): Args {
   }
   return { positional, flags, all };
 }
-const BOOLEAN = new Set(["no-wait", "help", "version", "follow", "on", "off", "clear", "dry-run", "captions", "resolve", "replace", "keep"]);
+const BOOLEAN = new Set(["no-wait", "help", "version", "follow", "on", "off", "clear", "dry-run", "captions", "resolve", "replace", "keep", "links", "publish-now", "queued-from-profile", "draft", "replace-tags", "inactive"]);
 
 function configPath(): string {
   const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -665,12 +665,6 @@ async function run(argv: string[]) {
     }
     case "graphics":
       return graphics(rest, args, { client, print, say, fail, need, flag });
-    case "accounts":
-      return accounts(rest, args, { client, print, say, fail, need, flag });
-    case "post":
-      return post(rest, args, { client, print, say, fail, need, flag });
-    case "posts":
-      return post(["list", ...rest], args, { client, print, say, fail, need, flag });
     case "status":
       return print(await client().renderStatus(need(rest[0], "job id")));
     case "cancel":
@@ -682,6 +676,7 @@ async function run(argv: string[]) {
       return;
     }
     default:
+      if (PUBLISHING_COMMANDS.has(command)) return publishing(command, rest, args, { client, print, say, fail, need, flag });
       fail(`unknown command ${command} (see vidjutsu --help)`);
   }
 }

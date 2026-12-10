@@ -248,94 +248,48 @@ export function graphicsText(path: string, data: Uint8Array): string | undefined
 /** The platforms an account can be connected on. */
 export type Platform = "tiktok" | "instagram" | "youtube";
 export type ConnectOptions = { return_to?: "app" | "page" };
-export type SocialConnectLink = JsonObject & { url: string; handoff_url?: string; expires_at: Json; platform: Platform; next?: Json };
-/** A social account connected to VidJutsu, posted to with schedulePost. */
-export type SocialAccount = JsonObject & {
+export type ConnectLink = JsonObject & { url: string; handoff_url?: string; expires_at: Json; platform: Platform; next?: Json };
+/** An account connected to VidJutsu, published to with createPost. */
+export type ConnectedAccount = JsonObject & {
   id: string;
   platform: Platform;
   handle: string;
   display_name?: string | null;
-  /** `connected`, or a state that needs the person. */
+  /** `connected`, `needs_reconnect`, `parked`, `disconnected` or `disconnected_unpaid`. */
   state: string;
-  /** Posts to this account wait as pending_approval until approvePost. */
-  approve_before_posting: boolean;
   connected_at: Json;
-  /** If true, pass this account's id to reconnectAccount. */
+  /** If true, pass this account's id to connectAccount as connected_account_id. */
   reconnectable?: boolean;
-  /** Retained for compatibility with older responses. */
+  /** With links=true: a fresh sign-in link for an account that needs one. */
   reconnect_url?: string;
+  handoff_url?: string;
 };
-/** Account-level analytics, not individual post stats. Missing measurements are null. */
-export type SocialAccountStats = JsonObject & {
-  followers: number | null;
-  net_follower_change: number | null;
-  from_date: string;
-  to_date: string;
-};
-/** Use the same limit (1–50) when passing next_cursor to retrieve the next page. */
-export type SocialPageOptions = { cursor?: string; limit?: number };
-export type SocialPage<T> = JsonObject & { items: T[]; next_cursor: string | null };
-export type InboxThread = JsonObject & {
-  conversation_id: string;
-  participant_name: string | null;
-  last_message: string | null;
-  updated_at: string | null;
-  unread_count: number | null;
-};
-export type InboxMessage = JsonObject & {
-  direction: "incoming" | "outgoing";
-  text: string | null;
-  sender_name: string | null;
-  created_at: string | null;
-};
-export type CommentPost = JsonObject & {
-  post_id: string;
-  text: string | null;
-  published_at: string | null;
-  comment_count: number | null;
-};
-export type SocialComment = JsonObject & {
-  comment_id: string | null;
-  text: string | null;
-  author: string | null;
-  created_at: string | null;
-  reply_count: number | null;
-  can_reply: boolean;
-};
-export type SocialReply = {
-  text: string;
-  /** Reuse the key with the same reply to retry safely within 24 hours. */
-  idempotency_key?: string;
-};
-type InboxThreadsPage = SocialPage<InboxThread>;
-type InboxMessagesPage = SocialPage<InboxMessage>;
-type CommentPostsPage = SocialPage<CommentPost>;
-type SocialCommentsPage = SocialPage<SocialComment>;
-type SocialReplyResult = JsonObject & { sent: true };
+/** Use the same limit when passing next_cursor to retrieve the next page. */
+export type PageOptions = { cursor?: string; limit?: number };
+export type Page<T> = JsonObject & { items: T[]; next_cursor: string | null };
 /**
- * Where a post is: pending_approval (an account has approval on), scheduled,
- * publishing, published, partial (some accounts failed), failed, canceled, or
- * paused_unpaid (held until an overdue payment is fixed).
+ * Where a post is: draft, pending_approval (waiting for the owner), scheduled,
+ * publishing, published, partial (some accounts failed), failed or cancelled.
  */
-export type PostState =
+export type PostStatus =
+  | "draft"
   | "pending_approval"
   | "scheduled"
   | "publishing"
   | "published"
   | "partial"
   | "failed"
-  | "canceled"
-  | "paused_unpaid";
-/** Where a post is on one account. */
-export type TargetState = "pending" | "publishing" | "published" | "failed" | "canceled";
+  | "cancelled";
 /**
  * Platform options for one account, flat and snake_case.
  * TikTok: privacy_level, allow_comment, allow_duet, allow_stitch, ai_generated,
  * commercial_content (none, brand_organic, brand_content).
- * YouTube: title (required, up to 100 letters), visibility (public, unlisted, private), tags.
+ * YouTube: title (required, up to 100 characters), visibility (required: public, unlisted, private),
+ * tags, made_for_kids (always false), contains_synthetic_media.
  * Instagram: ai_generated.
+ * Every platform also takes cover {hash}, and Instagram and TikTok cover_offset_ms.
  */
-export type PostOptions = JsonObject & {
+export type PlatformOptions = JsonObject & {
   privacy_level?: string;
   allow_comment?: boolean;
   allow_duet?: boolean;
@@ -345,52 +299,153 @@ export type PostOptions = JsonObject & {
   title?: string;
   visibility?: "public" | "unlisted" | "private";
   tags?: string[];
+  made_for_kids?: false;
+  contains_synthetic_media?: boolean;
+  cover?: { hash: string };
+  cover_offset_ms?: number;
 };
-/** One account a post goes to, and how it went there. */
+/** One account a post goes to: an id, or {id, platform_options?, custom_content?}. */
+export type PostAccount = string | { id: string; platform_options?: PlatformOptions; custom_content?: string };
+/** Where a post goes out. Send at most one of the four. */
+export type PostTiming = {
+  /** An ISO time with a zone. A time already past publishes at once. */
+  scheduled_for?: string;
+  publish_now?: boolean;
+  /** The next free slot of your default queue, or of queue_id. */
+  queued_from_profile?: boolean;
+  queue_id?: string;
+  /** Save as a draft: never published until updatePost gives it a time. */
+  is_draft?: boolean;
+};
+/** A post's media: a finished render ({job_id}) or a stored file ({hash, type?}). */
+export type PostMedia = { job_id: string } | { hash: string; type?: "video" | "image" };
 export type PostTarget = JsonObject & {
-  social_account_id: string;
+  connected_account_id: string;
   platform: Platform;
-  options: PostOptions;
-  state: TargetState;
+  status: string;
   /** The live post on the platform, once published. */
   url?: string;
   error?: Json;
 };
 export type Post = JsonObject & {
   id: string;
-  caption: string | null;
-  media: JsonObject & { hash: string; type: "video" | "image"; source: JsonObject };
+  content: string | null;
+  status: PostStatus;
+  /** When it goes out; none on a draft. */
+  scheduled_for?: string | null;
+  queue_id?: string | null;
+  requires_approval?: boolean;
+  project?: string | null;
+  tags?: Record<string, string>;
   targets: PostTarget[];
-  /** When it goes out (ms since 1970), or null for now. */
-  scheduled_for: number | null;
-  state: PostState;
-  created_at: Json;
-  published_at?: Json;
 };
-/** One post's numbers on one account, as the platform reported them at captured_at. */
-export type PostStat = JsonObject & {
-  social_account_id: string;
-  platform: Platform;
-  captured_at: Json;
-  views?: number | null;
-  likes?: number | null;
-  comments?: number | null;
-  shares?: number | null;
-  saves?: number | null;
-  impressions?: number | null;
-  reach?: number | null;
-};
-/** What schedulePost takes. `at` left out means now. */
-export type SchedulePost = {
-  /** A finished render ({job_id}) or a stored file ({hash, type?}). */
-  media: { job_id: string } | { hash: string; type?: "video" | "image" };
-  /** The accounts to post to: an id, or {id, options}. */
-  accounts: Array<string | { id: string; options?: PostOptions }>;
-  caption?: string;
-  /** When to post, as an ISO time with a zone. Left out: post now. */
-  at?: string;
+/** What createPost takes. With no timing field the post is saved as a draft. */
+export type CreatePost = PostTiming & {
+  /** May be left out of a draft. */
+  media?: PostMedia;
+  /** May be left out of a draft. */
+  accounts?: PostAccount[];
+  content?: string;
+  /** Saves it as pending_approval until the owner approves it in the web app; goes with scheduled_for only. */
+  requires_approval?: boolean;
+  /** The VidJutsu project the post came from. */
+  project?: string;
+  tags?: Record<string, string>;
+  /** Reuse the key when retrying so it goes out once. */
   idempotency_key?: string;
 };
+/** What updatePost takes: fields left out keep their values. */
+export type UpdatePost = PostTiming & {
+  content?: string;
+  media?: PostMedia;
+  accounts?: PostAccount[];
+  requires_approval?: boolean;
+  /** A project id; null clears it. */
+  project?: string | null;
+  /** Merged into the post's tags; a null value removes a key. */
+  tags?: Record<string, string | null>;
+  /** Make tags the whole set. */
+  replace_tags?: boolean;
+};
+export type ListPostsOptions = {
+  /** One status or several, comma-separated (draft,scheduled). */
+  status?: string;
+  connected_account_id?: string;
+  project?: string;
+  /** key:value; a value ending in * is a prefix. */
+  tag?: string;
+  limit?: number;
+  cursor?: string;
+};
+export type AccountMetricsOptions = {
+  /** YYYY-MM-DD. */
+  from_date?: string;
+  to_date?: string;
+  granularity?: "total" | "day" | "week" | "month";
+  /** Comma-separated names, such as views,likes. */
+  metrics?: string;
+};
+export type AccountInsightsOptions = {
+  /** Comma-separated, such as age,gender,country,city. */
+  breakdown?: string;
+  metrics?: string;
+  /** Instagram only. */
+  timeframe?: "this_week" | "this_month";
+};
+export type Conversation = JsonObject;
+export type Message = JsonObject;
+export type CommentedPost = JsonObject;
+export type Comment = JsonObject;
+/** A queue's weekly slot: day_of_week 0 (Sunday) to 6 (Saturday), time 24-hour HH:mm in the queue's time zone. */
+export type QueueSlot = { day_of_week: number; time: string };
+export type Queue = JsonObject & {
+  queue_id: string;
+  name: string;
+  description?: string | null;
+  timezone: string;
+  slots: QueueSlot[];
+  active: boolean;
+  is_default: boolean;
+};
+export type CreateQueue = { name: string; timezone: string; slots: QueueSlot[]; description?: string; active?: boolean };
+export type UpdateQueue = {
+  name?: string;
+  description?: string;
+  timezone?: string;
+  /** Replaces the queue's whole list. */
+  slots?: QueueSlot[];
+  active?: boolean;
+  is_default?: boolean;
+};
+/**
+ * Settings of a comment automation. Instagram: a comment containing a keyword
+ * sends the commenter a DM (dm_message) and optionally a public comment_reply.
+ * TikTok and YouTube have no DMs: only comment_reply works there.
+ */
+export type CommentAutomationSettings = JsonObject & {
+  name?: string;
+  keywords?: string[];
+  dm_message?: string;
+  comment_reply?: string;
+  /** One of your published posts; left out: every post of the account. */
+  post_id?: string;
+  match_mode?: "contains" | "word" | "exact";
+  exclude_keywords?: string[];
+  typo_tolerance?: boolean;
+  dm_message_variations?: string[];
+  comment_reply_variations?: string[];
+  buttons?: JsonObject[];
+  dm_delay_seconds?: number;
+  comment_reply_delay_seconds?: number;
+  also_match_in_dms?: boolean;
+  audience?: Json;
+  follow_gate?: Json;
+  repeat_policy?: { mode: "once" | "every_comment"; cooldown_hours?: number };
+  public_reply_policy?: Json;
+  trigger?: "comment" | "live_comment" | "story_reply" | "story_mention";
+  is_active?: boolean;
+};
+export type CommentAutomation = JsonObject & { id: string };
 
 export interface UploadPart {
   number: number;
@@ -949,89 +1004,133 @@ export class VidJutsu {
   // ---- Publishing ----
 
   /**
-   * Start connecting a social account: open the answer's `url` in a browser
+   * Start connecting an account: open the answer's `url` in a browser
    * to sign in to the platform. `return_to` says where the browser lands
    * after: "page" (a plain page, the default) or "app" (the web app's accounts settings).
    */
   connectAccount(platform: Platform, options: ConnectOptions = {}) {
-    return this.request<SocialConnectLink>(
-      "POST",
-      "/social-accounts/connect",
-      { platform, ...options },
-    );
+    return this.request<ConnectLink>("POST", "/connected-accounts/connect", { platform, ...options });
   }
-  /** Open the consent link for an account with reconnectable: true. The account keeps its id. */
-  reconnectAccount(socialAccountId: string, options: ConnectOptions = {}) {
-    return this.request<SocialConnectLink>("POST", "/social-accounts/connect", { social_account_id: socialAccountId, ...options });
+  /** Open the sign-in link for an account with reconnectable: true. The account keeps its id. */
+  reconnectAccount(connectedAccountId: string, options: ConnectOptions = {}) {
+    return this.request<ConnectLink>("POST", "/connected-accounts/connect", { connected_account_id: connectedAccountId, ...options });
   }
-  /** The social accounts you have connected. */
-  socialAccounts() {
-    return this.request<JsonObject & { accounts: SocialAccount[] }>("GET", "/social-accounts");
+  /** The accounts you have connected. `links` adds a fresh sign-in link to each one that needs it. */
+  listConnectedAccounts(options: { links?: boolean } = {}) {
+    return this.request<JsonObject & { accounts: ConnectedAccount[] }>("GET", `/connected-accounts${query(options)}`);
   }
-  /** Turn approval before posting on or off for one account. */
-  updateSocialAccount(socialAccountId: string, body: { approve_before_posting: boolean }) {
-    return this.request<JsonObject & { account: SocialAccount }>("POST", `/social-accounts/${seg(socialAccountId)}`, body);
+  /** Disconnect an account: nothing more is published to it; its posts stay in listPosts. */
+  disconnectAccount(connectedAccountId: string) {
+    return this.request<JsonObject & { account: ConnectedAccount }>("DELETE", `/connected-accounts/${seg(connectedAccountId)}`);
   }
-  /** Disconnect a social account: its scheduled posts are canceled; past posts and their numbers stay. */
-  disconnectAccount(socialAccountId: string) {
-    return this.request<JsonObject & { account: SocialAccount }>("DELETE", `/social-accounts/${seg(socialAccountId)}`);
-  }
-  /** Post a finished render or a stored file to one or more accounts, now or at `at`. */
-  schedulePost(body: SchedulePost) {
+  /** Create a post: schedule it, publish it now, queue it or save it as a draft. */
+  createPost(body: CreatePost) {
     return this.request<JsonObject & { post: Post }>("POST", "/posts", body);
   }
-  /** Your posts, the soonest scheduled first, then the newest. Pass next_cursor as cursor for the next page. */
-  posts(options: { state?: PostState; cursor?: string; limit?: number } = {}) {
+  /** Your posts, newest time first. Pass next_cursor as cursor for the next page. */
+  listPosts(options: ListPostsOptions = {}) {
     return this.request<JsonObject & { posts: Post[]; next_cursor: string | null }>("GET", `/posts${query(options)}`);
   }
   getPost(postId: string) {
     return this.request<JsonObject & { post: Post }>("GET", `/posts/${seg(postId)}`);
   }
-  /** Move a post that hasn't gone out yet to a new time (ISO with a zone), or null to post it now. */
-  reschedulePost(postId: string, at: string | null) {
-    return this.request<JsonObject & { post: Post }>("POST", `/posts/${seg(postId)}/reschedule`, { at });
+  /** Change a post that hasn't published; fields left out keep their values. */
+  updatePost(postId: string, body: UpdatePost) {
+    return this.request<JsonObject & { post: Post }>("POST", `/posts/${seg(postId)}`, body);
   }
-  /** Cancel a post that hasn't gone out yet. */
-  cancelPost(postId: string) {
-    return this.request<JsonObject & { post: Post }>("POST", `/posts/${seg(postId)}/cancel`);
+  /** Delete a post that hasn't published: it stays in listPosts with status cancelled. */
+  deletePost(postId: string) {
+    return this.request<JsonObject & { post: Post }>("DELETE", `/posts/${seg(postId)}`);
   }
-  /** Approve a post that is pending_approval, so it goes out at its time. */
-  approvePost(postId: string) {
-    return this.request<JsonObject & { post: Post }>("POST", `/posts/${seg(postId)}/approve`);
+  /** A post's metrics on each account: views, likes, comments, shares, saves, impressions and reach. */
+  getPostMetrics(postId: string) {
+    return this.request<JsonObject>("GET", `/posts/${seg(postId)}/metrics`);
   }
-  /** A post's numbers on each account: views, likes, comments, shares, saves, impressions and reach. */
-  postStats(postId: string) {
-    return this.request<JsonObject & { stats: PostStat[] }>("GET", `/posts/${seg(postId)}/stats`);
+  /** An account's metrics over time. Requires social_read. */
+  getAccountMetrics(connectedAccountId: string, options: AccountMetricsOptions = {}) {
+    return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/metrics${query(options)}`);
   }
-  /** Account-level analytics for Instagram, TikTok, or YouTube. Requires social_read. */
-  accountStats(socialAccountId: string) {
-    return this.request<SocialAccountStats>("GET", `/social-accounts/${seg(socialAccountId)}/stats`);
+  /** Who follows or watches an account, by segment. Requires social_read. */
+  getAccountInsights(connectedAccountId: string, options: AccountInsightsOptions = {}) {
+    return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/insights${query(options)}`);
   }
-  /** Existing private conversations on eligible Instagram/TikTok accounts; YouTube has no DMs. */
-  inboxThreads(socialAccountId: string, options: SocialPageOptions = {}) {
-    return this.request<InboxThreadsPage>("GET", `/social-accounts/${seg(socialAccountId)}/inbox/threads${query(options)}`);
+  /** Existing private conversations on eligible Instagram/TikTok accounts; YouTube has no DMs. Requires social_read. */
+  listConversations(connectedAccountId: string, options: PageOptions = {}) {
+    return this.request<Page<Conversation>>("GET", `/connected-accounts/${seg(connectedAccountId)}/conversations${query(options)}`);
   }
-  /** Read messages in a conversation returned by inboxThreads for the same account. */
-  inboxMessages(socialAccountId: string, conversationId: string, options: SocialPageOptions = {}) {
+  /** Read the messages of a conversation from listConversations on the same account. Requires social_read. */
+  listMessages(connectedAccountId: string, conversationId: string, options: PageOptions = {}) {
     const params = { conversation_id: conversationId, ...options };
-    return this.request<InboxMessagesPage>("GET", `/social-accounts/${seg(socialAccountId)}/inbox/messages${query(params)}`);
+    return this.request<Page<Message>>("GET", `/connected-accounts/${seg(connectedAccountId)}/messages${query(params)}`);
   }
-  /** Reply to an existing conversation, subject to the platform's reply window. Requires social_reply. */
-  replyToThread(socialAccountId: string, body: SocialReply & { conversation_id: string }) {
-    return this.request<SocialReplyResult>("POST", `/social-accounts/${seg(socialAccountId)}/inbox/reply`, body);
+  /** Send a message in an existing conversation, subject to the platform's reply window. Requires social_reply. */
+  sendMessage(connectedAccountId: string, body: { conversation_id: string; text: string; idempotency_key?: string }) {
+    return this.request<JsonObject>("POST", `/connected-accounts/${seg(connectedAccountId)}/messages`, body);
   }
-  /** Posts on this account with comments available through the platform, even if not made by VidJutsu. */
-  commentPosts(socialAccountId: string, options: SocialPageOptions = {}) {
-    return this.request<CommentPostsPage>("GET", `/social-accounts/${seg(socialAccountId)}/comment-posts${query(options)}`);
+  /** Posts on this account with comments available through the platform, even if not made by VidJutsu. Requires social_read. */
+  listPostsWithComments(connectedAccountId: string, options: PageOptions = {}) {
+    return this.request<Page<CommentedPost>>("GET", `/connected-accounts/${seg(connectedAccountId)}/comments/posts${query(options)}`);
   }
-  /** Read public comments on a post returned by commentPosts, not a scheduled-post id. */
-  postComments(socialAccountId: string, postId: string, options: SocialPageOptions = {}) {
+  /** Public comments on a post returned by listPostsWithComments. Requires social_read. */
+  listComments(connectedAccountId: string, postId: string, options: PageOptions = {}) {
     const params = { post_id: postId, ...options };
-    return this.request<SocialCommentsPage>("GET", `/social-accounts/${seg(socialAccountId)}/comments${query(params)}`);
+    return this.request<Page<Comment>>("GET", `/connected-accounts/${seg(connectedAccountId)}/comments${query(params)}`);
   }
-  /** Publish a reply to a comment with can_reply: true. Requires social_reply. */
-  replyToComment(socialAccountId: string, body: SocialReply & { post_id: string; comment_id: string }) {
-    return this.request<SocialReplyResult>("POST", `/social-accounts/${seg(socialAccountId)}/comments/reply`, body);
+  /** Publish a reply to a public comment from listComments. Requires social_reply. */
+  replyToComment(connectedAccountId: string, body: { post_id: string; comment_id: string; text: string; idempotency_key?: string }) {
+    return this.request<JsonObject>("POST", `/connected-accounts/${seg(connectedAccountId)}/comments/replies`, body);
+  }
+  /** Add a queue: weekly slots your posts can take with queued_from_profile. */
+  createQueue(body: CreateQueue) {
+    return this.request<Queue>("POST", "/queues", body);
+  }
+  listQueues() {
+    return this.request<JsonObject & { queues: Queue[] }>("GET", "/queues");
+  }
+  /** One queue; "default" (the default) is your default queue. */
+  getQueue(queueId = "default") {
+    return this.request<Queue>("GET", `/queues/${seg(queueId)}`);
+  }
+  /** Change a queue; "default" is your default queue. */
+  updateQueue(queueId: string, body: UpdateQueue) {
+    return this.request<Queue>("POST", `/queues/${seg(queueId)}`, body);
+  }
+  /** Delete a queue; "default" is your default queue. */
+  deleteQueue(queueId = "default") {
+    return this.request<JsonObject & { deleted: boolean; queue_id: string; posts_unqueued: number }>("DELETE", `/queues/${seg(queueId)}`);
+  }
+  /** When the next post would go out from a queue. A preview only: nothing is booked. */
+  getNextQueueSlot(queueId = "default") {
+    return this.request<JsonObject & { slot: string; timezone: string; queue_id: string }>("GET", `/queues/${seg(queueId)}/slots/next`);
+  }
+  /** The next times of a queue (count 1 to 100, default 20). */
+  previewQueueSlots(queueId = "default", options: { count?: number } = {}) {
+    return this.request<JsonObject & { slots: string[]; timezone: string; queue_id: string }>("GET", `/queues/${seg(queueId)}/slots${query(options)}`);
+  }
+  /** Answer comments automatically on a connected account. */
+  createCommentAutomation(connectedAccountId: string, body: CommentAutomationSettings & { name: string }) {
+    return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations`, body);
+  }
+  listCommentAutomations(connectedAccountId: string) {
+    return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations`);
+  }
+  getCommentAutomation(connectedAccountId: string, automationId: string) {
+    return this.request<CommentAutomation>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}`);
+  }
+  /** Send only the settings to change. */
+  updateCommentAutomation(connectedAccountId: string, automationId: string, body: CommentAutomationSettings) {
+    return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}`, body);
+  }
+  /** Switch it on: it answers only comments made from this moment. */
+  activateCommentAutomation(connectedAccountId: string, automationId: string) {
+    return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/activate`);
+  }
+  /** Switch it off; it keeps its settings and stats. */
+  pauseCommentAutomation(connectedAccountId: string, automationId: string) {
+    return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/pause`);
+  }
+  deleteCommentAutomation(connectedAccountId: string, automationId: string) {
+    return this.request<JsonObject & { id: string; deleted: true }>("DELETE", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}`);
   }
 
   // ---- Motion graphics ----
