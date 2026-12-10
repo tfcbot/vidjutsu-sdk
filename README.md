@@ -238,6 +238,118 @@ the account, including ones made outside VidJutsu, without the graph. In code,
 `updateCommentAutomation(account, id, { ..., if_match })` and
 `activateCommentAutomation(account, id, { rewind: { enabled: true, windowHours: 48 } })`.
 
+### Runs, contacts, DM sequences and broadcasts
+
+Every comment automation keeps a history of what it did: one run per comment it
+handled, newest first, each with whether the DM went out and why not.
+
+```sh
+vidjutsu list-automation-runs "$ACCOUNT_ID" "$AUTOMATION_ID" --status failed --limit 20
+vidjutsu get-automation-run "$ACCOUNT_ID" "$AUTOMATION_ID" "$RUN_ID"          # with its trace
+vidjutsu list-automation-run-events "$ACCOUNT_ID" "$AUTOMATION_ID" "$RUN_ID"  # kept 90 days
+```
+
+Contacts are the people who commented or wrote to your accounts. Each call sees
+only your own.
+
+```sh
+vidjutsu list-contacts --search ann --tags vip --subscribed true --limit 50
+vidjutsu create-contact contact.json          # {name, email?, tags?, channel?: {connected_account_id, platform, platform_identifier}}
+vidjutsu update-contact "$CONTACT_ID" changes.json
+vidjutsu create-contact-import contacts.json  # {contacts: [...]} 1 to 1000 at a time; answers a job
+vidjutsu get-job "$JOB_ID"                    # status, progress and result of any background job
+```
+
+Also `get-contact`, `delete-contact`, `list-contact-channels`, `list-contact-tags`,
+the custom fields (`list-contact-fields`, `create-contact-field`,
+`update-contact-field`, `delete-contact-field`) and opt-outs
+(`list-contact-opt-outs`, `create-contact-opt-out`, `delete-contact-opt-out`).
+
+An Instagram DM sequence messages an enrolled contact over time from one of your
+connected accounts. Its steps are `messages.send` steps, each with an `after`
+wait (`"0m"`, `"90m"`, `"1d"`):
+
+```json
+{
+  "connected_account_id": "ca_1",
+  "name": "Welcome",
+  "status": "draft",
+  "steps": [
+    { "type": "messages.send", "after": "0m", "message": { "text": "Thanks for the follow" } },
+    { "type": "messages.send", "after": "1d", "message": { "text": "Here is the guide: https://example.com" } }
+  ],
+  "limits": { "stopOn": ["reply", "unsubscribe"] }
+}
+```
+
+```sh
+vidjutsu create-sequence sequence.json
+vidjutsu activate-sequence "$SEQUENCE_ID"
+echo '{"contact_ids": ["c1", "c2"]}' | vidjutsu create-sequence-enrollment "$SEQUENCE_ID" -
+vidjutsu list-sequence-runs "$SEQUENCE_ID" --status live   # one run per enrolled contact
+vidjutsu delete-sequence-enrollment "$SEQUENCE_ID" "$CONTACT_ID"
+```
+
+An Instagram broadcast sends one DM to many of your contacts. It is a draft until
+you schedule or send it. **`send-broadcast` messages every recipient right away and
+cannot be taken back: check the recipients and the message first, and confirm with
+the person.**
+
+```sh
+vidjutsu create-broadcast broadcast.json    # {connected_account_id, name, message: {text}, recipients?: {contact_ids}}
+vidjutsu add-broadcast-recipients "$BROADCAST_ID" contact-ids.json
+echo '{"scheduled_at": "2026-12-24T09:00:00Z"}' | vidjutsu schedule-broadcast "$BROADCAST_ID" -
+vidjutsu cancel-broadcast "$BROADCAST_ID"   # a scheduled or sending broadcast
+vidjutsu send-broadcast "$BROADCAST_ID"     # now; answers a job: read it with get-job
+vidjutsu list-broadcast-recipients "$BROADCAST_ID" --status failed
+```
+
+`create-broadcast` also takes `send: true` (sends in the same call) or
+`scheduled_at`. `create-broadcast-recipient-import` adds up to 5000 contacts in
+the background.
+
+### Workflows, event automations, scheduled automations and templates
+
+These are written by agents through the API or MCP; the VidJutsu web app only
+shows them (the list, a read-only view and the runs, with activate, pause and
+delete). The SDK and CLI cover the same operations, so a script or an agent can
+create and edit them:
+
+- A **workflow** is a graph of steps that runs on one connected account when its
+  trigger fires (an inbound message, an API call, a comment, a story mention, a
+  lead and the like). `create-workflow`, `get-workflow`, `update-workflow`
+  (`--if-match` refuses a stale save), `activate-workflow`, `pause-workflow`,
+  `delete-workflow`, `list-workflow-versions`, `get-workflow-version` and
+  `restore-workflow-version`.
+- An **event automation** runs when something happens on your accounts (a post
+  fails, an account disconnects, a message arrives) and notifies, messages the
+  person, or starts a workflow or a sequence. `create-event-automation` and the
+  same verbs, plus `preview-event-automation`.
+- A **scheduled automation** checks the recent posts of your accounts on a schedule
+  (`every`: `15m` to `1d`) and notifies about the ones that match its filter.
+  `create-scheduled-automation` and the same verbs, plus
+  `preview-scheduled-automation`.
+
+Each kind has `list-<kind>s`, `get-<kind>`, `create-<kind>`, `update-<kind>`,
+`delete-<kind>`, `activate-<kind>`, `pause-<kind>`, `list-<kind>-runs`,
+`get-<kind>-run`, `list-<kind>-run-events`, `create-<kind>-dry-run` (try it on an
+example: nothing is sent or changed) and `get-<kind>-dry-run-sample`, where
+`<kind>` is `workflow`, `event-automation` or `scheduled-automation`. Update takes
+only the top-level fields to change; each one replaces that field whole.
+
+Templates are ready-made automations: `list-automation-templates`,
+`get-automation-template` (shows the inputs to fill in) and
+`install-automation-template` (`{inputs?, targets?, status?}`; installed paused
+unless you say `active`).
+
+```ts
+const { items } = await client.listAutomationTemplates();
+await client.installAutomationTemplate(items[0].id, { inputs: { connected_account_id: "ca_1" } });
+const { sample } = await client.getEventAutomationDryRunSample("ea_1"); // an example to start from
+const dry = await client.createEventAutomationDryRun("ea_1", sample);   // nothing is sent or changed
+const job = await client.getJob("job_1");
+```
+
 ## Tags
 
 Label projects with `key: value` tags (a project has one value per key; keys are
@@ -289,6 +401,14 @@ REST operations, and the SDK has one method for each:
 | Queues | `create_queue`, `list_queues`, `get_queue`, `update_queue`, `delete_queue`, `get_next_queue_slot`, `preview_queue_slots` |
 | Account metrics and engagement | `get_account_metrics`, `get_account_insights`, `list_conversations`, `list_messages`, `send_message`, `list_posts_with_comments`, `list_comments`, `reply_to_comment` |
 | Comment automations | `create_comment_automation`, `list_comment_automations`, `get_comment_automation`, `update_comment_automation`, `activate_comment_automation`, `pause_comment_automation`, `delete_comment_automation` |
+| Automation runs | `list_automation_runs`, `get_automation_run`, `list_automation_run_events` |
+| Contacts | `list_contacts`, `create_contact`, `get_contact`, `update_contact`, `delete_contact`, `list_contact_channels`, `list_contact_tags`, `list_contact_fields`, `create_contact_field`, `update_contact_field`, `delete_contact_field`, `create_contact_import`, `get_contact_job`, `list_contact_opt_outs`, `create_contact_opt_out`, `delete_contact_opt_out` |
+| DM sequences | `list_sequences`, `create_sequence`, `get_sequence`, `update_sequence`, `delete_sequence`, `activate_sequence`, `pause_sequence`, `list_sequence_runs`, `get_sequence_run`, `list_sequence_run_events`, `create_sequence_enrollment`, `delete_sequence_enrollment` |
+| Broadcasts | `list_broadcasts`, `create_broadcast`, `get_broadcast`, `update_broadcast`, `delete_broadcast`, `schedule_broadcast`, `send_broadcast`, `cancel_broadcast`, `list_broadcast_recipients`, `add_broadcast_recipients`, `create_broadcast_recipient_import`, `get_job` |
+| Workflows | `list_workflows`, `create_workflow`, `get_workflow`, `update_workflow`, `delete_workflow`, `activate_workflow`, `pause_workflow`, `list_workflow_runs`, `get_workflow_run`, `list_workflow_run_events`, `create_workflow_dry_run`, `get_workflow_dry_run_sample`, `list_workflow_versions`, `get_workflow_version`, `restore_workflow_version` |
+| Event automations | `list_event_automations`, `create_event_automation`, `get_event_automation`, `update_event_automation`, `delete_event_automation`, `activate_event_automation`, `pause_event_automation`, `list_event_automation_runs`, `get_event_automation_run`, `list_event_automation_run_events`, `create_event_automation_dry_run`, `get_event_automation_dry_run_sample`, `preview_event_automation` |
+| Scheduled automations | `list_scheduled_automations`, `create_scheduled_automation`, `get_scheduled_automation`, `update_scheduled_automation`, `delete_scheduled_automation`, `activate_scheduled_automation`, `pause_scheduled_automation`, `list_scheduled_automation_runs`, `get_scheduled_automation_run`, `list_scheduled_automation_run_events`, `create_scheduled_automation_dry_run`, `get_scheduled_automation_dry_run_sample`, `preview_scheduled_automation` |
+| Automation templates | `list_automation_templates`, `get_automation_template`, `install_automation_template` |
 | Bug reports | `report_bug` (only the VidJutsu team can read reports) |
 
 | Account | `account`, `create_account`, `usage`, `wallet`, `entitlements`, `create_key`, `list_keys`, `revoke_key`, `billing_checkout`, `billing_top_up`, `billing_auto_top_up`, `billing_portal` |
