@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VidJutsu, VidJutsuError } from "../src/client";
-import { createPostBody, isoTime, slotFlags, updatePostBody } from "../src/cli/publishing";
+import { automationRewind, automationUpdateBody, createPostBody, isoTime, slotFlags, updatePostBody } from "../src/cli/publishing";
 
 type Call = { url: string; method: string; body?: unknown };
 
@@ -112,11 +112,23 @@ describe("publishing SDK", () => {
     await client.deleteQueue("q_1");
     await client.getNextQueueSlot();
     await client.previewQueueSlots("q_1", { count: 5 });
-    await client.createCommentAutomation("ca_1", { name: "Link", keywords: ["link"], dm_message: "Here" });
+    const definition = {
+      name: "Link",
+      status: "active" as const,
+      trigger: {
+        type: "comment.keyword" as const,
+        filter: { left: {}, op: "matches_text" as const, right: { keywords: ["link"], mode: "contains" as const, typoTolerance: true } },
+        entry: ["dm"],
+      },
+      graph: { nodes: [{ id: "dm", type: "messages.send", config: { via: "trigger", text: "Here" } }], edges: [] },
+      limits: { repeat: { mode: "once" as const } },
+    };
+    await client.createCommentAutomation("ca_1", definition);
     await client.listCommentAutomations("ca_1");
     await client.getCommentAutomation("ca_1", "au_1");
-    await client.updateCommentAutomation("ca_1", "au_1", { buttons: [] });
+    await client.updateCommentAutomation("ca_1", "au_1", { status: "paused", if_match: 3 });
     await client.activateCommentAutomation("ca_1", "au_1");
+    await client.activateCommentAutomation("ca_1", "au_1", { rewind: { enabled: true, windowHours: 48 } });
     await client.pauseCommentAutomation("ca_1", "au_1");
     await client.deleteCommentAutomation("ca_1", "au_1");
     expect(calls.map(route)).toEqual([
@@ -133,11 +145,17 @@ describe("publishing SDK", () => {
       "GET /connected-accounts/ca_1/comment-automations/au_1",
       "POST /connected-accounts/ca_1/comment-automations/au_1",
       "POST /connected-accounts/ca_1/comment-automations/au_1/activate",
+      "POST /connected-accounts/ca_1/comment-automations/au_1/activate",
       "POST /connected-accounts/ca_1/comment-automations/au_1/pause",
       "DELETE /connected-accounts/ca_1/comment-automations/au_1",
     ]);
     expect(calls[0]!.body).toEqual({ name: "Weekday mornings", timezone: "America/New_York", slots });
     expect(calls[4]!.body).toEqual({ is_default: true, slots });
+    expect(calls[8]!.body).toEqual(definition);
+    expect(calls[11]!.body).toEqual({ status: "paused", if_match: 3 });
+    expect(calls[12]!.body).toBeUndefined();
+    expect(calls[13]!.body).toEqual({ rewind: { enabled: true, windowHours: 48 } });
+    expect(calls[14]!.body).toBeUndefined();
   });
 
   test("a plan without publishing points fixUrl at the upgrade link", async () => {
@@ -163,6 +181,17 @@ describe("publishing CLI helpers", () => {
   };
   const cli = { fail, flag };
   const args = (flags: Record<string, string | true>, all?: Record<string, string[]>) => ({ positional: [], flags, all });
+
+  test("automationUpdateBody adds if_match from --if-match, and automationRewind reads --rewind", () => {
+    expect(automationUpdateBody({ status: "paused" }, args({}), cli)).toEqual({ status: "paused" });
+    expect(automationUpdateBody({ status: "paused" }, args({ "if-match": "4" }), cli)).toEqual({ status: "paused", if_match: 4 });
+    expect(() => automationUpdateBody({}, args({ rewind: true }), cli)).toThrow("unknown update-comment-automation flag");
+    expect(automationRewind(args({}), cli)).toEqual({});
+    expect(automationRewind(args({ rewind: true }), cli)).toEqual({ rewind: { enabled: true } });
+    expect(automationRewind(args({ rewind: true, "window-hours": "72" }), cli)).toEqual({ rewind: { enabled: true, windowHours: 72 } });
+    expect(() => automationRewind(args({ "window-hours": "72" }), cli)).toThrow("goes with --rewind");
+    expect(() => automationRewind(args({ rewind: true, "window-hours": "200" }), cli)).toThrow("1 to 168");
+  });
 
   test("isoTime takes ISO times only and answers in UTC", () => {
     expect(isoTime("2026-12-01T10:00:00-05:00", fail)).toBe("2026-12-01T15:00:00.000Z");
