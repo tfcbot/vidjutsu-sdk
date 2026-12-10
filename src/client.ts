@@ -418,33 +418,59 @@ export type UpdateQueue = {
   is_default?: boolean;
 };
 /**
- * Settings of a comment automation. Instagram: a comment containing a keyword
- * sends the commenter a DM (dm_message) and optionally a public comment_reply.
- * TikTok and YouTube have no DMs: only comment_reply works there.
+ * A comment automation, as one definition. Top-level fields are snake_case; the
+ * objects inside them keep their own camelCase names. Instagram can DM the
+ * commenter (a `dm` node) and reply in public (a `reply` node); on TikTok,
+ * Threads, LinkedIn and YouTube a graph holds only `delay` and `reply` nodes.
  */
+export type AutomationTrigger = JsonObject & {
+  /** comment.keyword, comment.live, story.reply or story.mention (the last three on Instagram). */
+  type: "comment.keyword" | "comment.live" | "story.reply" | "story.mention";
+  /** One of your published posts; left out: every post of the account. */
+  postId?: string;
+  filter?: {
+    left?: JsonObject;
+    op: "matches_text";
+    /** No keywords matches every comment. */
+    right: { keywords?: string[]; mode?: "contains" | "word" | "exact"; exclude?: string[]; typoTolerance?: boolean };
+  };
+  /** The ids of the graph nodes a run starts at. */
+  entry?: string[];
+};
+export type AutomationGraph = {
+  /** Node ids are fixed: like, hide, reply, delay, dm, audience, gate, decline, gate_wait, gate_check, nudge, nudge_end. */
+  nodes: { id: string; type: string; config?: JsonObject }[];
+  edges: { source: string; target: string; sourceHandle?: string }[];
+};
+export type AutomationLimits = JsonObject & {
+  repeat: { mode: "once" | "every_comment"; cooldownHours?: number };
+  sameTextDedupeHours?: number;
+};
 export type CommentAutomationSettings = JsonObject & {
   name?: string;
-  keywords?: string[];
-  dm_message?: string;
-  comment_reply?: string;
-  /** One of your published posts; left out: every post of the account. */
-  post_id?: string;
-  match_mode?: "contains" | "word" | "exact";
-  exclude_keywords?: string[];
-  typo_tolerance?: boolean;
-  dm_message_variations?: string[];
-  comment_reply_variations?: string[];
-  buttons?: JsonObject[];
-  dm_delay_seconds?: number;
-  comment_reply_delay_seconds?: number;
-  also_match_in_dms?: boolean;
-  audience?: Json;
-  follow_gate?: Json;
-  repeat_policy?: { mode: "once" | "every_comment"; cooldown_hours?: number };
-  public_reply_policy?: Json;
-  trigger?: "comment" | "live_comment" | "story_reply" | "story_mention";
-  is_active?: boolean;
+  status?: "active" | "paused";
+  trigger?: AutomationTrigger;
+  /** Also start it from a DM with the same keywords (Instagram): [{type: "dm.keyword", filter, entry}]. */
+  or_triggers?: JsonObject[];
+  graph?: AutomationGraph;
+  limits?: AutomationLimits;
+  /** Instagram and Facebook: ask for an email or phone number before the DM; null turns it off. */
+  contact_gate?: { field: "email" | "phone" | "either"; message: string } | null;
 };
+/** A whole definition: create sends all of it. */
+export type CreateCommentAutomation = CommentAutomationSettings & {
+  name: string;
+  trigger: AutomationTrigger;
+  graph: AutomationGraph;
+  limits: AutomationLimits;
+};
+/** Update replaces each top-level field you send whole. */
+export type UpdateCommentAutomation = CommentAutomationSettings & {
+  /** The version you read: a newer save answers 409. */
+  if_match?: number | string;
+};
+/** Also answer comments left before activation (the last 7 days at most). */
+export type AutomationRewind = { enabled: boolean; windowHours?: number };
 export type CommentAutomation = JsonObject & { id: string };
 
 export interface UploadPart {
@@ -1108,24 +1134,25 @@ export class VidJutsu {
     return this.request<JsonObject & { slots: string[]; timezone: string; queue_id: string }>("GET", `/queues/${seg(queueId)}/slots${query(options)}`);
   }
   /** Answer comments automatically on a connected account. */
-  createCommentAutomation(connectedAccountId: string, body: CommentAutomationSettings & { name: string }) {
+  createCommentAutomation(connectedAccountId: string, body: CreateCommentAutomation) {
     return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations`, body);
   }
+  /** Every automation on the account, including those made outside VidJutsu, without the graph (read one for that). */
   listCommentAutomations(connectedAccountId: string) {
     return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations`);
   }
   getCommentAutomation(connectedAccountId: string, automationId: string) {
     return this.request<CommentAutomation>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}`);
   }
-  /** Send only the settings to change. */
-  updateCommentAutomation(connectedAccountId: string, automationId: string, body: CommentAutomationSettings) {
+  /** Send only the top-level fields to change; each replaces that field whole. Pass if_match (the version you read) to refuse a stale save. */
+  updateCommentAutomation(connectedAccountId: string, automationId: string, body: UpdateCommentAutomation) {
     return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}`, body);
   }
-  /** Switch it on: it answers only comments made from this moment. */
-  activateCommentAutomation(connectedAccountId: string, automationId: string) {
-    return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/activate`);
+  /** Switch it on: it answers comments made from this moment. rewind {enabled: true, windowHours?: 1 to 168} also answers earlier ones. */
+  activateCommentAutomation(connectedAccountId: string, automationId: string, options: { rewind?: AutomationRewind } = {}) {
+    return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/activate`, options.rewind ? { rewind: options.rewind } : undefined);
   }
-  /** Switch it off; it keeps its settings and stats. */
+  /** Switch it off (it takes nothing); it keeps its definition. */
   pauseCommentAutomation(connectedAccountId: string, automationId: string) {
     return this.request<CommentAutomation>("POST", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/pause`);
   }

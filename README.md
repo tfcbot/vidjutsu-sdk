@@ -196,15 +196,47 @@ vidjutsu preview-queue-slots --count 10
 
 ### Comment automations
 
-Answer comments on a connected account automatically. Instagram sends the
-commenter a DM (and optionally a public reply); TikTok and YouTube have no
-DMs, so only `comment_reply` works there. Put the settings in a JSON file:
+Answer comments on a connected account automatically. An automation is one
+definition: `name`, `status` (`active` or `paused`), `trigger`, `graph`,
+`limits`, and optionally `or_triggers` and `contact_gate`. The objects inside
+them keep their camelCase names. On Instagram a run can DM the commenter (a
+`dm` node) and reply in public (a `reply` node); TikTok, Threads, LinkedIn and
+YouTube have no DMs, so their graphs hold only `delay` and `reply` nodes.
+Put the definition in a JSON file:
+
+```json
+{
+  "name": "Link please",
+  "status": "active",
+  "trigger": {
+    "type": "comment.keyword",
+    "filter": { "left": {}, "op": "matches_text", "right": { "keywords": ["link"], "mode": "contains" } },
+    "entry": ["dm"]
+  },
+  "graph": {
+    "nodes": [{ "id": "dm", "type": "dm", "config": { "text": "Here it is: https://example.com" } }],
+    "edges": []
+  },
+  "limits": { "repeat": { "mode": "once" } }
+}
+```
 
 ```sh
-echo '{"name":"Link please","keywords":["link"],"dm_message":"Here it is: https://example.com"}' > automation.json
 vidjutsu create-comment-automation "$ACCOUNT_ID" automation.json
+vidjutsu get-comment-automation "$ACCOUNT_ID" "$AUTOMATION_ID"   # shows its version
+# update replaces each top-level field you send whole; --if-match refuses a stale save
+vidjutsu update-comment-automation "$ACCOUNT_ID" "$AUTOMATION_ID" changes.json --if-match 3
+vidjutsu activate-comment-automation "$ACCOUNT_ID" "$AUTOMATION_ID" --rewind --window-hours 48
 vidjutsu pause-comment-automation "$ACCOUNT_ID" "$AUTOMATION_ID"
 ```
+
+`trigger.type` is `comment.keyword`, `comment.live`, `story.reply` or
+`story.mention` (the last three on Instagram); `trigger.postId` limits it to one
+of your published posts. The easiest way to write a graph is to read an existing
+automation and change it. `list-comment-automations` shows every automation on
+the account, including ones made outside VidJutsu, without the graph. In code,
+`updateCommentAutomation(account, id, { ..., if_match })` and
+`activateCommentAutomation(account, id, { rewind: { enabled: true, windowHours: 48 } })`.
 
 ## Tags
 

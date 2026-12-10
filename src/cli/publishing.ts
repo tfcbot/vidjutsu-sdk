@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import type {
   AccountInsightsOptions,
   AccountMetricsOptions,
-  CommentAutomationSettings,
+  AutomationRewind,
+  CreateCommentAutomation,
   CreatePost,
   JsonObject,
   ListPostsOptions,
@@ -64,9 +65,11 @@ export const PUBLISHING_HELP = `Publishing (TikTok, Instagram, YouTube)
   create-comment-automation <connected_account_id> <settings.json | ->
   list-comment-automations <connected_account_id>
   get-comment-automation <connected_account_id> <automation_id>
-  update-comment-automation <connected_account_id> <automation_id> <settings.json | ->
-  activate-comment-automation | pause-comment-automation | delete-comment-automation
-                <connected_account_id> <automation_id>`;
+  update-comment-automation <connected_account_id> <automation_id> <fields.json | -> [--if-match <version>]
+                                     Each top-level field in the file replaces that field whole.
+  activate-comment-automation <connected_account_id> <automation_id> [--rewind [--window-hours <1-168>]]
+                                     --rewind also answers comments left before now (24 hours by default).
+  pause-comment-automation | delete-comment-automation <connected_account_id> <automation_id>`;
 
 type Args = { positional: string[]; flags: Record<string, string | true>; all?: Record<string, string[]> };
 
@@ -141,7 +144,7 @@ type Flagger = Pick<Cli, "fail" | "flag">;
 function checkFlags(args: Args, allowed: Set<string>, what: string, fail: Cli["fail"]): void {
   for (const [name, value] of Object.entries(args.flags)) {
     if (!allowed.has(name)) fail(`unknown ${what} flag --${name}`);
-    if (value === true && !["publish-now", "queued-from-profile", "draft", "replace-tags", "links", "inactive"].includes(name)) {
+    if (value === true && !["publish-now", "queued-from-profile", "draft", "replace-tags", "links", "inactive", "rewind"].includes(name)) {
       fail(`--${name} requires a value`);
     }
   }
@@ -252,6 +255,26 @@ export function updatePostBody(args: Args, cli: Flagger): UpdatePost {
 function boolBody(name: string, value: string, fail: Cli["fail"]): boolean {
   if (value !== "true" && value !== "false") fail(`${name} must be true or false`);
   return value === "true";
+}
+
+/** The update body: the fields in the file, plus --if-match (the version you read). */
+export function automationUpdateBody(settings: JsonObject, args: Args, cli: Flagger): JsonObject {
+  checkFlags(args, new Set(["if-match"]), "update-comment-automation", cli.fail);
+  const ifMatch = cli.flag(args, "if-match");
+  if (ifMatch === undefined) return settings;
+  return { ...settings, if_match: /^\d+$/.test(ifMatch) ? Number(ifMatch) : ifMatch };
+}
+
+/** The activate options: --rewind, with --window-hours (1 to 168). */
+export function automationRewind(args: Args, cli: Flagger): { rewind?: AutomationRewind } {
+  checkFlags(args, new Set(["rewind", "window-hours"]), "activate-comment-automation", cli.fail);
+  const hours = whole("--window-hours", cli.flag(args, "window-hours"), cli.fail);
+  if (!args.flags.rewind) {
+    if (hours !== undefined) cli.fail("--window-hours goes with --rewind");
+    return {};
+  }
+  if (hours !== undefined && (hours < 1 || hours > 168)) cli.fail("--window-hours must be 1 to 168");
+  return { rewind: { enabled: true, ...(hours !== undefined ? { windowHours: hours } : {}) } };
 }
 
 function whole(name: string, value: string | undefined, fail: Cli["fail"]): number | undefined {
@@ -454,15 +477,15 @@ export async function publishing(command: string, rest: string[], args: Args, cl
       return print(await client().previewQueueSlots(first, count === undefined ? {} : { count }));
     }
     case "create-comment-automation":
-      return print(await client().createCommentAutomation(account(), readJson(need(second, "settings file (or -)")) as CommentAutomationSettings & { name: string }));
+      return print(await client().createCommentAutomation(account(), readJson(need(second, "settings file (or -)")) as CreateCommentAutomation));
     case "list-comment-automations":
       return print(await client().listCommentAutomations(account()));
     case "get-comment-automation":
       return print(await client().getCommentAutomation(account(), need(second, "automation id")));
     case "update-comment-automation":
-      return print(await client().updateCommentAutomation(account(), need(second, "automation id"), readJson(need(rest[2], "settings file (or -)"))));
+      return print(await client().updateCommentAutomation(account(), need(second, "automation id"), automationUpdateBody(readJson(need(rest[2], "fields file (or -)")), args, cli)));
     case "activate-comment-automation":
-      return print(await client().activateCommentAutomation(account(), need(second, "automation id")));
+      return print(await client().activateCommentAutomation(account(), need(second, "automation id"), automationRewind(args, cli)));
     case "pause-comment-automation":
       return print(await client().pauseCommentAutomation(account(), need(second, "automation id")));
     case "delete-comment-automation":
