@@ -104,9 +104,9 @@ console.log(job.output); // { media: { id, ... }, source: { bundle, film }, ... 
 
 ## Publishing
 
-Connect TikTok, Instagram and YouTube accounts, then queue a finished render
-(or a stored video) to go out now or later. Your plan sets how many accounts
-you can connect.
+Connect TikTok, Instagram and YouTube accounts, then create a post of a
+finished render (or a stored video) to go out now, at a time, from a queue, or
+saved as a draft. Your plan sets how many accounts you can connect.
 
 For TikTok, pass your chosen audience and interaction settings in
 `tiktok-options.json`. Replace `YOUR_TIKTOK_ACCOUNT_ID` with the same ID you
@@ -126,51 +126,85 @@ explicitly rather than retrying a rejected post as public.
 ```
 
 ```sh
-vidjutsu accounts connect tiktok  # one-time setup: opens no browser; prints a sign-in link
-vidjutsu accounts                 # find your connected TikTok account ID
+vidjutsu connect-account tiktok     # one-time setup: opens no browser; prints a sign-in link
+vidjutsu list-connected-accounts    # find your connected TikTok account ID
 
 # Choose one of these for a finished render:
-vidjutsu post schedule --job "$RENDER_JOB_ID" --accounts "$TIKTOK_ACCOUNT_ID" \
-  --caption "Day 1 of 30" --at now --options tiktok-options.json
-vidjutsu post schedule --job "$RENDER_JOB_ID" --accounts "$TIKTOK_ACCOUNT_ID" \
-  --caption "Day 1 of 30" --at 2026-12-01T15:00:00Z --options tiktok-options.json
+vidjutsu create-post --job "$RENDER_JOB_ID" --accounts "$TIKTOK_ACCOUNT_ID" \
+  --content "Day 1 of 30" --publish-now --options tiktok-options.json
+vidjutsu create-post --job "$RENDER_JOB_ID" --accounts "$TIKTOK_ACCOUNT_ID" \
+  --content "Day 1 of 30" --scheduled-for 2026-12-01T15:00:00Z --options tiktok-options.json
+vidjutsu create-post --job "$RENDER_JOB_ID" --accounts "$TIKTOK_ACCOUNT_ID" \
+  --content "Day 1 of 30" --queued-from-profile --options tiktok-options.json
 
-vidjutsu post get "$POST_ID"      # POST_ID is post.id in the command's JSON
-vidjutsu posts --state scheduled  # what is queued
-vidjutsu post stats "$POST_ID"    # results for each account
+vidjutsu get-post "$POST_ID"            # POST_ID is post.id in the command's JSON
+vidjutsu list-posts --status scheduled  # what is queued
+vidjutsu get-post-metrics "$POST_ID"    # results for each account
+vidjutsu update-post "$POST_ID" --scheduled-for 2026-12-02T15:00:00Z
+vidjutsu delete-post "$POST_ID"         # a post that has not published; it stays listed as cancelled
 ```
 
-`--at now` requests the earliest dispatch (also the default when `--at` is
-omitted). An ISO timestamp with a time zone schedules it for later. Use the
-same `--key` when retrying the same request to avoid duplicate posts.
+Give at most one of `--scheduled-for` (an ISO time with a time zone),
+`--publish-now`, `--queued-from-profile` (the next free slot of your default
+queue, or of `--queue-id`) and `--draft`. With none of them the post is saved
+as a draft. Use the same `--key` when retrying the same request to avoid
+duplicate posts.
 
 ```ts
-const { post } = await client.schedulePost({
-  caption: "Day 1 of 30",
+const { post } = await client.createPost({
+  content: "Day 1 of 30",
   media: { job_id: render.job_id },
   accounts: [{
     id: tiktokAccountId,
-    options: { privacy_level: "SELF_ONLY", allow_comment: false, allow_duet: false, allow_stitch: false },
+    platform_options: { privacy_level: "SELF_ONLY", allow_comment: false, allow_duet: false, allow_stitch: false },
   }],
-  at: "2026-12-01T15:00:00Z", // leave out to request immediate dispatch
+  scheduled_for: "2026-12-01T15:00:00Z", // or publish_now, queued_from_profile, is_draft
 });
 ```
 
 Platform options are flat, per account. With `--options options.json`, use the
-shape `{"<social_account_id>": { ...options }}`. YouTube needs a `title` (up to
-100 characters) and an explicit `visibility` (`private`, `unlisted`, or
-`public`); `tags` are optional. TikTok takes `privacy_level`,
+shape `{"<connected_account_id>": { ...platform options }}`. YouTube needs a
+`title` (up to 100 characters) and an explicit `visibility` (`private`,
+`unlisted`, or `public`); `tags` are optional. TikTok takes `privacy_level`,
 `allow_comment`, `allow_duet`, `allow_stitch`, `ai_generated` and
-`commercial_content`; Instagram takes `ai_generated`.
+`commercial_content`; Instagram takes `ai_generated`. An account can also have
+its own `custom_content` in place of the post's `content`.
 
 The CLI sends one request without an approval prompt, prints the API's JSON on
-stdout, and describes the returned state on stderr. `scheduled` means queued,
-`pending_approval` means held for review by the signed-in owner in the web app,
-and `paused_unpaid` means held for an overdue payment. `publishing` means
-dispatch is in progress, not that TikTok (or another platform) accepted it.
-Check `post get` for `published` and each target's live `url`, or for `partial`,
-`failed`, or `canceled` results. VidJutsu enforces authorization and platform
-requirements server-side; `--at now` does not bypass them.
+stdout, and describes the returned status on stderr. A post's status is one of
+`draft`, `pending_approval`, `scheduled`, `publishing`, `published`, `partial`,
+`failed` or `cancelled`. `scheduled` means queued, and `pending_approval`
+(from `requires_approval`) means held for review by the signed-in owner in the
+web app. `publishing` means dispatch is in progress, not that TikTok (or
+another platform) accepted it. Check `get-post` for `published` and each
+target's live `url`, or for `partial`, `failed`, or `cancelled` results.
+VidJutsu enforces authorization and platform requirements server-side.
+
+### Queues
+
+A queue is a set of weekly slots. A post with `queued_from_profile` takes the
+next free one. Your first queue is the default; pass `default` (or no id) to
+address it.
+
+```sh
+vidjutsu create-queue --name "Weekday mornings" --timezone America/New_York \
+  --slot 1@09:00 --slot 2@09:00 --slot 3@09:00   # day 0 (Sunday) to 6, 24-hour time
+vidjutsu list-queues
+vidjutsu get-next-queue-slot       # a preview: nothing is booked
+vidjutsu preview-queue-slots --count 10
+```
+
+### Comment automations
+
+Answer comments on a connected account automatically. Instagram sends the
+commenter a DM (and optionally a public reply); TikTok and YouTube have no
+DMs, so only `comment_reply` works there. Put the settings in a JSON file:
+
+```sh
+echo '{"name":"Link please","keywords":["link"],"dm_message":"Here it is: https://example.com"}' > automation.json
+vidjutsu create-comment-automation "$ACCOUNT_ID" automation.json
+vidjutsu pause-comment-automation "$ACCOUNT_ID" "$AUTOMATION_ID"
+```
 
 ## Tags
 
@@ -219,8 +253,10 @@ REST operations, and the SDK has one method for each:
 | Motion graphics | `graphics_files`, `make_graphics`, `graphics_status`, `cancel_graphics`, `graphics_source`, `graphics_list`, `graphics_read`, `graphics_write` |
 | Working together | `events`, `set_presence`, `working_on`, `comments`, `add_comment`, `resolve_comment`, `delete_comment` |
 | Renders | `render`, `render_status`, `cancel_render`, `captions` |
-| Publishing | `connect_account`, `social_accounts`, `update_social_account`, `disconnect_account`, `schedule_post`, `posts`, `get_post`, `reschedule_post`, `cancel_post`, `approve_post`, `post_stats` |
-| Social engagement | `account_stats`, `inbox_threads`, `inbox_messages`, `reply_to_thread`, `comment_posts`, `post_comments`, `reply_to_comment` |
+| Publishing | `connect_account`, `list_connected_accounts`, `disconnect_account`, `create_post`, `list_posts`, `get_post`, `update_post`, `delete_post`, `get_post_metrics` |
+| Queues | `create_queue`, `list_queues`, `get_queue`, `update_queue`, `delete_queue`, `get_next_queue_slot`, `preview_queue_slots` |
+| Account metrics and engagement | `get_account_metrics`, `get_account_insights`, `list_conversations`, `list_messages`, `send_message`, `list_posts_with_comments`, `list_comments`, `reply_to_comment` |
+| Comment automations | `create_comment_automation`, `list_comment_automations`, `get_comment_automation`, `update_comment_automation`, `activate_comment_automation`, `pause_comment_automation`, `delete_comment_automation` |
 | Bug reports | `report_bug` (only the VidJutsu team can read reports) |
 
 | Account | `account`, `create_account`, `usage`, `wallet`, `entitlements`, `create_key`, `list_keys`, `revoke_key`, `billing_checkout`, `billing_top_up`, `billing_auto_top_up`, `billing_portal` |
@@ -255,31 +291,31 @@ for await (const { event, data } of client.stream("film")) {
 Errors are `VidJutsuError` with the API's `code` and `message`. A 402 also
 carries `fixUrl`, the link that fixes it (sign-up, top-up or plan upgrade).
 
-### Social analytics and engagement
+### Account metrics and engagement
 
-Get the account ID from `socialAccounts()`. Use a key with `social_read` for
-account analytics, comments, and messages, and `social_reply` only when you
+Get the account ID from `listConnectedAccounts()`. Use a key with `social_read`
+for account metrics, comments, and messages, and `social_reply` only when you
 need to send replies. These scopes must be granted explicitly; an existing
 editing or publishing key does not gain them on upgrade. To create a scoped
 key from a credential allowed to manage keys, call
-`createKey("Social reporting", { scopes: ["social_read"] })`.
+`createKey("Reporting", { scopes: ["social_read"] })`.
 
 ```ts
-const stats = await client.accountStats(accountId);
-const posts = await client.commentPosts(accountId, { limit: 10 });
+const metrics = await client.getAccountMetrics(accountId, { from_date: "2026-11-01", granularity: "week" });
+const posts = await client.listPostsWithComments(accountId, { limit: 10 });
 const firstPost = posts.items[0];
 if (firstPost) {
-  const comments = await client.postComments(accountId, firstPost.post_id);
-  console.log(stats.followers, comments.items);
+  const comments = await client.listComments(accountId, firstPost.id);
+  console.log(metrics, comments.items);
 }
 ```
 
-For eligible Instagram and TikTok accounts, use `inboxThreads` and
-`inboxMessages` to read existing conversations; YouTube has no DMs. Pass
+For eligible Instagram and TikTok accounts, use `listConversations` and
+`listMessages` to read existing conversations; YouTube has no DMs. Pass
 `next_cursor` as `cursor` with the same limit. Use IDs from their own
-account and list. Send replies with `replyToThread` or `replyToComment`,
+account and list. Send replies with `sendMessage` or `replyToComment`,
 reusing the same `idempotency_key` if retrying the same reply within 24 hours.
-If `socialAccounts()` marks an account as `reconnectable`, open the link
+If `listConnectedAccounts()` marks an account as `reconnectable`, open the link
 from `reconnectAccount(accountId)` to reconnect it without changing its ID.
 
 ## Release
