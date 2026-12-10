@@ -214,7 +214,7 @@ Put the definition in a JSON file:
     "entry": ["dm"]
   },
   "graph": {
-    "nodes": [{ "id": "dm", "type": "dm", "config": { "text": "Here it is: https://example.com" } }],
+    "nodes": [{ "id": "dm", "type": "messages.send", "config": { "via": "trigger", "text": "Here it is: https://example.com" } }],
     "edges": []
   },
   "limits": { "repeat": { "mode": "once" } }

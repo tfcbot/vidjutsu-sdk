@@ -120,7 +120,7 @@ describe("publishing SDK", () => {
         filter: { left: {}, op: "matches_text" as const, right: { keywords: ["link"], mode: "contains" as const, typoTolerance: true } },
         entry: ["dm"],
       },
-      graph: { nodes: [{ id: "dm", type: "dm", config: { text: "Here" } }], edges: [] },
+      graph: { nodes: [{ id: "dm", type: "messages.send", config: { via: "trigger", text: "Here" } }], edges: [] },
       limits: { repeat: { mode: "once" as const } },
     };
     await client.createCommentAutomation("ca_1", definition);
