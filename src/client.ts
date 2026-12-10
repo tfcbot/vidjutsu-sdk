@@ -473,6 +473,189 @@ export type UpdateCommentAutomation = CommentAutomationSettings & {
 export type AutomationRewind = { enabled: boolean; windowHours?: number };
 export type CommentAutomation = JsonObject & { id: string };
 
+/** The state of a run (an automation's, a sequence's or a workflow's): live is running or waiting. */
+export type RunStatus = "live" | "paused" | "completed" | "exited" | "failed";
+export type ListRunsOptions = PageOptions & { status?: RunStatus };
+export type ListContactsOptions = PageOptions & {
+  /** Matches the name or email. */
+  search?: string;
+  /** Comma-separated tags the contact must all have. */
+  tags?: string;
+  is_subscribed?: boolean;
+  platform?: string;
+  connected_account_id?: string;
+};
+export type ContactFieldType = "text" | "number" | "date" | "boolean" | "select";
+export type CreateContactField = { name: string; type: ContactFieldType; slug?: string; options?: string[] };
+export type UpdateContactField = { name?: string; options?: string[] };
+export type ContactChannel = { connected_account_id: string; platform: string; platform_identifier: string; display_identifier?: string };
+export type CreateContact = {
+  name: string;
+  email?: string;
+  company?: string;
+  tags?: string[];
+  is_subscribed?: boolean;
+  /** {slug: value}, the slugs from listContactFields. */
+  custom_fields?: JsonObject;
+  notes?: string;
+  channel?: ContactChannel;
+};
+/** Send only what changes; tags replaces the whole list, and email, company, avatar_url and notes take null to clear. */
+export type UpdateContact = {
+  name?: string;
+  email?: string | null;
+  company?: string | null;
+  avatar_url?: string | null;
+  tags?: string[];
+  is_subscribed?: boolean;
+  is_blocked?: boolean;
+  notes?: string | null;
+  custom_fields?: JsonObject;
+};
+export type ContactImport = {
+  /** 1 to 1000 contacts. */
+  contacts: {
+    name: string;
+    platform_identifier?: string;
+    display_identifier?: string;
+    email?: string;
+    company?: string;
+    tags?: string[];
+    notes?: string;
+    is_subscribed?: boolean;
+    custom_fields?: JsonObject;
+  }[];
+  /** The account the platform_identifiers belong to. */
+  connected_account_id?: string;
+};
+/** contact is an E.164 phone number, or an Apple ID email for iMessage. */
+export type ContactOptOut = { connected_account_id: string; contact: string };
+export type ContactIds = { contact_ids: string[] };
+/** A background job: a contact import or field delete, a sequence enrollment, a broadcast send or a recipient import. */
+export type Job = JsonObject & {
+  id: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  progress?: { done: number; total: number };
+  type?: string;
+  result?: Json;
+  errors?: Json;
+};
+export type SequenceStep = {
+  type: "messages.send";
+  /** The wait after the previous step (the first: after the enrollment), in whole minutes as a duration: "0m", "90m" or "1d". */
+  after: string;
+  message: { text?: string; attachments?: { type?: string; url: string; filename?: string }[] };
+};
+export type SequenceLimits = JsonObject & { stopOn?: ("reply" | "unsubscribe")[] };
+/** An Instagram DM sequence: messages sent to an enrolled contact over time. */
+export type CreateSequence = {
+  connected_account_id: string;
+  name: string;
+  description?: string;
+  status?: "draft" | "active" | "paused";
+  steps?: SequenceStep[];
+  limits?: SequenceLimits;
+};
+/** steps replaces the whole list and changes only while the sequence is a draft or paused. */
+export type UpdateSequence = {
+  name?: string;
+  description?: string;
+  status?: "draft" | "active" | "paused";
+  steps?: SequenceStep[];
+  limits?: SequenceLimits;
+  /** The version you read: a newer save answers 409. */
+  if_match?: number | string;
+};
+export type BroadcastMessage = { text?: string; attachments?: { type?: string; url: string; filename?: string }[]; messageTag?: string };
+export type BroadcastStatus = "draft" | "scheduled" | "sending" | "completed" | "failed" | "cancelled";
+export type ListBroadcastsOptions = PageOptions & { status?: BroadcastStatus };
+export type ListRecipientsOptions = PageOptions & { status?: "pending" | "sent" | "delivered" | "read" | "failed" | "skipped" };
+/** An Instagram broadcast: one DM to many of your contacts. A draft unless send is true or scheduled_at is given. */
+export type CreateBroadcast = {
+  connected_account_id: string;
+  name: string;
+  description?: string;
+  message: BroadcastMessage;
+  /** Up to 1000 contact ids; more go in with addBroadcastRecipients or createBroadcastRecipientImport. */
+  recipients?: ContactIds;
+  /** true sends it now: this really messages the recipients and cannot be taken back. */
+  send?: true;
+  /** ISO 8601 time to send at instead. */
+  scheduled_at?: string;
+};
+export type UpdateBroadcast = { name?: string; description?: string; message?: BroadcastMessage };
+/** A workflow: the builder's graph of steps, run on one connected account when its trigger fires. */
+export type CreateWorkflow = JsonObject & {
+  connected_account_id: string;
+  name: string;
+  description?: string;
+  status?: "draft" | "active" | "paused";
+  trigger?: JsonObject;
+  graph?: JsonObject;
+};
+/** Each top-level field you send replaces that field whole. */
+export type UpdateWorkflow = JsonObject & {
+  name?: string;
+  description?: string;
+  status?: "draft" | "active" | "paused";
+  trigger?: JsonObject;
+  graph?: JsonObject;
+  /** The version you read: a newer save answers 409. */
+  if_match?: number | string;
+};
+/** An event automation: when something happens on your accounts it notifies, messages, or starts a workflow or a sequence. */
+export type CreateEventAutomation = JsonObject & {
+  connected_account_ids?: string[];
+  name: string;
+  status?: "active" | "paused";
+  trigger: JsonObject;
+  steps: JsonObject[];
+  limits?: JsonObject;
+};
+export type UpdateEventAutomation = JsonObject & {
+  connected_account_ids?: string[];
+  name?: string;
+  status?: "active" | "paused";
+  trigger?: JsonObject;
+  steps?: JsonObject[];
+  limits?: JsonObject;
+  if_match?: number | string;
+};
+/** A scheduled automation: on a schedule it checks recent posts and notifies about those matching its filter. */
+export type CreateScheduledAutomation = JsonObject & {
+  connected_account_ids?: string[];
+  name: string;
+  status?: "active" | "paused";
+  /** {type: "schedule", every: "15m" | "30m" | "1h" | "3h" | "6h" | "12h" | "1d", startsAt?, endsAt?} */
+  trigger: JsonObject;
+  /** {publishedWithin?: "1d" to "30d"} */
+  subjects?: JsonObject;
+  filter?: JsonObject;
+  steps: JsonObject[];
+  limits?: JsonObject;
+};
+export type UpdateScheduledAutomation = JsonObject & {
+  connected_account_ids?: string[];
+  name?: string;
+  status?: "active" | "paused";
+  trigger?: JsonObject;
+  subjects?: JsonObject;
+  filter?: JsonObject;
+  steps?: JsonObject[];
+  limits?: JsonObject;
+  if_match?: number | string;
+};
+/** Try an automation on an example without running it: nothing is sent or changed. */
+export type DryRun = { event?: JsonObject; subject_id?: string };
+export type InstallAutomationTemplate = {
+  /** The template's inputs by key (getAutomationTemplate lists them). */
+  inputs?: JsonObject;
+  /** One install per target: [{inputs}], each joined with the shared inputs (its own win). */
+  targets?: { inputs: JsonObject }[];
+  /** paused when left out. */
+  status?: "active" | "paused";
+};
+
 export interface UploadPart {
   number: number;
   url: string;
@@ -1158,6 +1341,295 @@ export class VidJutsu {
   }
   deleteCommentAutomation(connectedAccountId: string, automationId: string) {
     return this.request<JsonObject & { id: string; deleted: true }>("DELETE", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}`);
+  }
+
+  // ---- What automations did, contacts, sequences, broadcasts, workflows, event and scheduled automations, templates ----
+
+  /** What a comment automation did: its runs, newest first, one per comment it handled. Requires social_read. */
+  listAutomationRuns(connectedAccountId: string, automationId: string, options: ListRunsOptions = {}) {
+    return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/runs${query(options)}`);
+  }
+  /** One run, with its trace when the platform keeps it. */
+  getAutomationRun(connectedAccountId: string, automationId: string, runId: string) {
+    return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/runs/${seg(runId)}`);
+  }
+  /** The events of one run, oldest first, kept 90 days. */
+  listAutomationRunEvents(connectedAccountId: string, automationId: string, runId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/connected-accounts/${seg(connectedAccountId)}/comment-automations/${seg(automationId)}/runs/${seg(runId)}/events${query(options)}`);
+  }
+
+  /** Your contacts, newest first: the people who commented or wrote to your accounts. Requires social_read. */
+  listContacts(options: ListContactsOptions = {}) {
+    return this.request<JsonObject>("GET", `/contacts${query(options)}`);
+  }
+  listContactTags() {
+    return this.request<JsonObject>("GET", `/contacts/tags`);
+  }
+  listContactFields() {
+    return this.request<JsonObject>("GET", `/contacts/fields`);
+  }
+  createContactField(body: CreateContactField) {
+    return this.request<JsonObject>("POST", `/contacts/fields`, body);
+  }
+  updateContactField(fieldId: string, body: UpdateContactField) {
+    return this.request<JsonObject>("POST", `/contacts/fields/${seg(fieldId)}`, body);
+  }
+  deleteContactField(fieldId: string) {
+    return this.request<JsonObject>("DELETE", `/contacts/fields/${seg(fieldId)}`);
+  }
+  /** Import 1 to 1000 contacts in the background; read the job with getJob. */
+  createContactImport(body: ContactImport) {
+    return this.request<JsonObject>("POST", `/contacts/imports`, body);
+  }
+  getContactJob(jobId: string) {
+    return this.request<Job>("GET", `/contacts/jobs/${seg(jobId)}`);
+  }
+  listContactOptOuts() {
+    return this.request<JsonObject>("GET", `/contacts/opt-outs`);
+  }
+  /** Opt a number or Apple ID out of messages on a connected account. */
+  createContactOptOut(body: ContactOptOut) {
+    return this.request<JsonObject>("POST", `/contacts/opt-outs`, body);
+  }
+  deleteContactOptOut(body: ContactOptOut) {
+    return this.request<JsonObject>("POST", `/contacts/opt-outs/delete`, body);
+  }
+  createContact(body: CreateContact) {
+    return this.request<JsonObject>("POST", `/contacts`, body);
+  }
+  getContact(contactId: string) {
+    return this.request<JsonObject>("GET", `/contacts/${seg(contactId)}`);
+  }
+  updateContact(contactId: string, body: UpdateContact) {
+    return this.request<JsonObject>("POST", `/contacts/${seg(contactId)}`, body);
+  }
+  deleteContact(contactId: string) {
+    return this.request<JsonObject>("DELETE", `/contacts/${seg(contactId)}`);
+  }
+  listContactChannels(contactId: string) {
+    return this.request<JsonObject>("GET", `/contacts/${seg(contactId)}/channels`);
+  }
+
+  /** Instagram DM sequences: messages sent to an enrolled contact over time. */
+  listSequences() {
+    return this.request<JsonObject>("GET", `/sequences`);
+  }
+  createSequence(body: CreateSequence) {
+    return this.request<JsonObject>("POST", `/sequences`, body);
+  }
+  getSequence(sequenceId: string) {
+    return this.request<JsonObject>("GET", `/sequences/${seg(sequenceId)}`);
+  }
+  updateSequence(sequenceId: string, body: UpdateSequence) {
+    return this.request<JsonObject>("POST", `/sequences/${seg(sequenceId)}`, body);
+  }
+  deleteSequence(sequenceId: string) {
+    return this.request<JsonObject>("DELETE", `/sequences/${seg(sequenceId)}`);
+  }
+  activateSequence(sequenceId: string) {
+    return this.request<JsonObject>("POST", `/sequences/${seg(sequenceId)}/activate`);
+  }
+  pauseSequence(sequenceId: string) {
+    return this.request<JsonObject>("POST", `/sequences/${seg(sequenceId)}/pause`);
+  }
+  listSequenceRuns(sequenceId: string, options: ListRunsOptions = {}) {
+    return this.request<JsonObject>("GET", `/sequences/${seg(sequenceId)}/runs${query(options)}`);
+  }
+  getSequenceRun(sequenceId: string, runId: string) {
+    return this.request<JsonObject>("GET", `/sequences/${seg(sequenceId)}/runs/${seg(runId)}`);
+  }
+  listSequenceRunEvents(sequenceId: string, runId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/sequences/${seg(sequenceId)}/runs/${seg(runId)}/events${query(options)}`);
+  }
+  /** Enroll your contacts (ids from listContacts); answers a job, read it with getJob. */
+  createSequenceEnrollment(sequenceId: string, body: ContactIds) {
+    return this.request<JsonObject>("POST", `/sequences/${seg(sequenceId)}/enrollments`, body);
+  }
+  deleteSequenceEnrollment(sequenceId: string, contactId: string) {
+    return this.request<JsonObject>("DELETE", `/sequences/${seg(sequenceId)}/enrollments/${seg(contactId)}`);
+  }
+
+  /** Instagram broadcasts: one DM to many of your contacts. */
+  listBroadcasts(options: ListBroadcastsOptions = {}) {
+    return this.request<JsonObject>("GET", `/broadcasts${query(options)}`);
+  }
+  createBroadcast(body: CreateBroadcast) {
+    return this.request<JsonObject>("POST", `/broadcasts`, body);
+  }
+  getBroadcast(broadcastId: string) {
+    return this.request<JsonObject>("GET", `/broadcasts/${seg(broadcastId)}`);
+  }
+  updateBroadcast(broadcastId: string, body: UpdateBroadcast) {
+    return this.request<JsonObject>("POST", `/broadcasts/${seg(broadcastId)}`, body);
+  }
+  deleteBroadcast(broadcastId: string) {
+    return this.request<JsonObject>("DELETE", `/broadcasts/${seg(broadcastId)}`);
+  }
+  /** Send at a time ({scheduled_at}, ISO 8601). Cancel it with cancelBroadcast before then. */
+  scheduleBroadcast(broadcastId: string, body: { scheduled_at: string }) {
+    return this.request<JsonObject>("POST", `/broadcasts/${seg(broadcastId)}/schedule`, body);
+  }
+  /** Send now: this really messages every recipient on Instagram and cannot be taken back. Confirm with the person first. Answers a job; read it with getJob. */
+  sendBroadcast(broadcastId: string) {
+    return this.request<JsonObject>("POST", `/broadcasts/${seg(broadcastId)}/send`);
+  }
+  cancelBroadcast(broadcastId: string) {
+    return this.request<JsonObject>("POST", `/broadcasts/${seg(broadcastId)}/cancel`);
+  }
+  listBroadcastRecipients(broadcastId: string, options: ListRecipientsOptions = {}) {
+    return this.request<JsonObject>("GET", `/broadcasts/${seg(broadcastId)}/recipients${query(options)}`);
+  }
+  addBroadcastRecipients(broadcastId: string, body: ContactIds) {
+    return this.request<JsonObject>("POST", `/broadcasts/${seg(broadcastId)}/recipients`, body);
+  }
+  createBroadcastRecipientImport(broadcastId: string, body: ContactIds) {
+    return this.request<JsonObject>("POST", `/broadcasts/${seg(broadcastId)}/recipient-imports`, body);
+  }
+
+  /**
+   * Workflows, event automations and scheduled automations. Agents create and edit
+   * them through the API or MCP; the web app shows them (list, read-only view, runs)
+   * with activate, pause and delete.
+   */
+  listWorkflows() {
+    return this.request<JsonObject>("GET", `/workflows`);
+  }
+  createWorkflow(body: CreateWorkflow) {
+    return this.request<JsonObject>("POST", `/workflows`, body);
+  }
+  getWorkflow(workflowId: string) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}`);
+  }
+  updateWorkflow(workflowId: string, body: UpdateWorkflow) {
+    return this.request<JsonObject>("POST", `/workflows/${seg(workflowId)}`, body);
+  }
+  deleteWorkflow(workflowId: string) {
+    return this.request<JsonObject>("DELETE", `/workflows/${seg(workflowId)}`);
+  }
+  activateWorkflow(workflowId: string) {
+    return this.request<JsonObject>("POST", `/workflows/${seg(workflowId)}/activate`);
+  }
+  pauseWorkflow(workflowId: string) {
+    return this.request<JsonObject>("POST", `/workflows/${seg(workflowId)}/pause`);
+  }
+  listWorkflowRuns(workflowId: string, options: ListRunsOptions = {}) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}/runs${query(options)}`);
+  }
+  getWorkflowRun(workflowId: string, runId: string) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}/runs/${seg(runId)}`);
+  }
+  listWorkflowRunEvents(workflowId: string, runId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}/runs/${seg(runId)}/events${query(options)}`);
+  }
+  createWorkflowDryRun(workflowId: string, body: DryRun = {}) {
+    return this.request<JsonObject>("POST", `/workflows/${seg(workflowId)}/dry-runs`, body);
+  }
+  getWorkflowDryRunSample(workflowId: string) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}/dry-runs/sample`);
+  }
+  listWorkflowVersions(workflowId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}/versions${query(options)}`);
+  }
+  getWorkflowVersion(workflowId: string, version: string) {
+    return this.request<JsonObject>("GET", `/workflows/${seg(workflowId)}/versions/${seg(version)}`);
+  }
+  restoreWorkflowVersion(workflowId: string, version: string) {
+    return this.request<JsonObject>("POST", `/workflows/${seg(workflowId)}/versions/${seg(version)}/restore`);
+  }
+
+  listEventAutomations() {
+    return this.request<JsonObject>("GET", `/event-automations`);
+  }
+  createEventAutomation(body: CreateEventAutomation) {
+    return this.request<JsonObject>("POST", `/event-automations`, body);
+  }
+  getEventAutomation(eventAutomationId: string) {
+    return this.request<JsonObject>("GET", `/event-automations/${seg(eventAutomationId)}`);
+  }
+  updateEventAutomation(eventAutomationId: string, body: UpdateEventAutomation) {
+    return this.request<JsonObject>("POST", `/event-automations/${seg(eventAutomationId)}`, body);
+  }
+  deleteEventAutomation(eventAutomationId: string) {
+    return this.request<JsonObject>("DELETE", `/event-automations/${seg(eventAutomationId)}`);
+  }
+  activateEventAutomation(eventAutomationId: string) {
+    return this.request<JsonObject>("POST", `/event-automations/${seg(eventAutomationId)}/activate`);
+  }
+  pauseEventAutomation(eventAutomationId: string) {
+    return this.request<JsonObject>("POST", `/event-automations/${seg(eventAutomationId)}/pause`);
+  }
+  listEventAutomationRuns(eventAutomationId: string, options: ListRunsOptions = {}) {
+    return this.request<JsonObject>("GET", `/event-automations/${seg(eventAutomationId)}/runs${query(options)}`);
+  }
+  getEventAutomationRun(eventAutomationId: string, runId: string) {
+    return this.request<JsonObject>("GET", `/event-automations/${seg(eventAutomationId)}/runs/${seg(runId)}`);
+  }
+  listEventAutomationRunEvents(eventAutomationId: string, runId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/event-automations/${seg(eventAutomationId)}/runs/${seg(runId)}/events${query(options)}`);
+  }
+  createEventAutomationDryRun(eventAutomationId: string, body: DryRun = {}) {
+    return this.request<JsonObject>("POST", `/event-automations/${seg(eventAutomationId)}/dry-runs`, body);
+  }
+  getEventAutomationDryRunSample(eventAutomationId: string) {
+    return this.request<JsonObject>("GET", `/event-automations/${seg(eventAutomationId)}/dry-runs/sample`);
+  }
+  previewEventAutomation(eventAutomationId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/event-automations/${seg(eventAutomationId)}/preview${query(options)}`);
+  }
+
+  listScheduledAutomations() {
+    return this.request<JsonObject>("GET", `/scheduled-automations`);
+  }
+  createScheduledAutomation(body: CreateScheduledAutomation) {
+    return this.request<JsonObject>("POST", `/scheduled-automations`, body);
+  }
+  getScheduledAutomation(scheduledAutomationId: string) {
+    return this.request<JsonObject>("GET", `/scheduled-automations/${seg(scheduledAutomationId)}`);
+  }
+  updateScheduledAutomation(scheduledAutomationId: string, body: UpdateScheduledAutomation) {
+    return this.request<JsonObject>("POST", `/scheduled-automations/${seg(scheduledAutomationId)}`, body);
+  }
+  deleteScheduledAutomation(scheduledAutomationId: string) {
+    return this.request<JsonObject>("DELETE", `/scheduled-automations/${seg(scheduledAutomationId)}`);
+  }
+  activateScheduledAutomation(scheduledAutomationId: string) {
+    return this.request<JsonObject>("POST", `/scheduled-automations/${seg(scheduledAutomationId)}/activate`);
+  }
+  pauseScheduledAutomation(scheduledAutomationId: string) {
+    return this.request<JsonObject>("POST", `/scheduled-automations/${seg(scheduledAutomationId)}/pause`);
+  }
+  listScheduledAutomationRuns(scheduledAutomationId: string, options: ListRunsOptions = {}) {
+    return this.request<JsonObject>("GET", `/scheduled-automations/${seg(scheduledAutomationId)}/runs${query(options)}`);
+  }
+  getScheduledAutomationRun(scheduledAutomationId: string, runId: string) {
+    return this.request<JsonObject>("GET", `/scheduled-automations/${seg(scheduledAutomationId)}/runs/${seg(runId)}`);
+  }
+  listScheduledAutomationRunEvents(scheduledAutomationId: string, runId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/scheduled-automations/${seg(scheduledAutomationId)}/runs/${seg(runId)}/events${query(options)}`);
+  }
+  createScheduledAutomationDryRun(scheduledAutomationId: string, body: DryRun = {}) {
+    return this.request<JsonObject>("POST", `/scheduled-automations/${seg(scheduledAutomationId)}/dry-runs`, body);
+  }
+  getScheduledAutomationDryRunSample(scheduledAutomationId: string) {
+    return this.request<JsonObject>("GET", `/scheduled-automations/${seg(scheduledAutomationId)}/dry-runs/sample`);
+  }
+  previewScheduledAutomation(scheduledAutomationId: string, options: { limit?: number } = {}) {
+    return this.request<JsonObject>("GET", `/scheduled-automations/${seg(scheduledAutomationId)}/preview${query(options)}`);
+  }
+
+  /** The platform's ready-made automation templates. */
+  listAutomationTemplates(options: PageOptions = {}) {
+    return this.request<JsonObject>("GET", `/automation-templates${query(options)}`);
+  }
+  getAutomationTemplate(templateId: string) {
+    return this.request<JsonObject>("GET", `/automation-templates/${seg(templateId)}`);
+  }
+  installAutomationTemplate(templateId: string, body: InstallAutomationTemplate = {}) {
+    return this.request<JsonObject>("POST", `/automation-templates/${seg(templateId)}/install`, body);
+  }
+  /** A background job you started, by id: status, progress and result. */
+  getJob(jobId: string) {
+    return this.request<Job>("GET", `/publishing/jobs/${seg(jobId)}`);
   }
 
   // ---- Motion graphics ----

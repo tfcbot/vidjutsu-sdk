@@ -1,6 +1,6 @@
 // Publishing commands, one per API operation (create-post, list-connected-accounts, ...):
 // connect accounts, post finished videos to them, read how they did, and manage
-// queues and comment automations.
+// queues, comment automations, contacts, sequences, broadcasts, workflows and the other automations.
 import { readFileSync } from "node:fs";
 import type {
   AccountInsightsOptions,
@@ -17,6 +17,7 @@ import type {
   QueueSlot,
   UpdatePost,
 } from "../client";
+import { AUTOMATION_COMMANDS, AUTOMATION_HELP, automations } from "./automations";
 import type { Cli } from "./graphics";
 import { tagFlags } from "./tags";
 
@@ -69,7 +70,9 @@ export const PUBLISHING_HELP = `Publishing (TikTok, Instagram, YouTube)
                                      Each top-level field in the file replaces that field whole.
   activate-comment-automation <connected_account_id> <automation_id> [--rewind [--window-hours <1-168>]]
                                      --rewind also answers comments left before now (24 hours by default).
-  pause-comment-automation | delete-comment-automation <connected_account_id> <automation_id>`;
+  pause-comment-automation | delete-comment-automation <connected_account_id> <automation_id>
+
+${AUTOMATION_HELP}`;
 
 type Args = { positional: string[]; flags: Record<string, string | true>; all?: Record<string, string[]> };
 
@@ -106,6 +109,7 @@ export const PUBLISHING_COMMANDS = new Set([
   "activate-comment-automation",
   "pause-comment-automation",
   "delete-comment-automation",
+  ...AUTOMATION_COMMANDS,
 ]);
 
 const PLATFORMS = new Set<Platform>(["tiktok", "instagram", "youtube"]);
@@ -491,6 +495,7 @@ export async function publishing(command: string, rest: string[], args: Args, cl
     case "delete-comment-automation":
       return print(await client().deleteCommentAutomation(account(), need(second, "automation id")));
     default:
+      if (AUTOMATION_COMMANDS.has(command)) return automations(command, rest, args, cli);
       return fail(`unknown command ${command} (see vidjutsu --help)`);
   }
 }
