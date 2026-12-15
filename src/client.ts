@@ -6,6 +6,14 @@
 // thrown as VidJutsuError with the API's {code, message} and, for 402s, the
 // link that fixes them (checkout_url, top_up_url, portal_url or upgrade_url).
 
+import {
+  preflightAsset, type UploadCheckpoint, type DeliveryGrant, type DeliveryGrantRequest, type DeliveryOptions, type DeliveryReceipt,
+  type AssetData, type AssetOptions, type MediaAsset, type SourceAsset, type SourceKind,
+  type ProjectSource, type ProjectTake, type RegisteredSource, type RegisteredMedia, type UploadedMedia,
+  type ProductionJob, type ProductionStatus, type ProductionRequest, type ProjectManifest, type ProjectTemplate,
+  type ProjectTemplateRef, type SavedProjectTemplate,
+} from "./assets.js";
+
 export const DEFAULT_BASE_URL = "https://api.vidjutsu.ai";
 /** A bug report for reportBug. Only `summary` is required. */
 export type BugReport = {
@@ -201,6 +209,9 @@ export type GraphicsFilm = {
   height: number;
   scenes: GraphicsScene[];
   fps?: number;
+  shared?: string[];
+  frame_diff?: boolean;
+  draft?: 540 | 720;
   /** Captured frames blended into each output frame (motion blur), 1 to 4. */
   subframes?: number;
   /** JPEG quality of captured frames, 50 to 100. */
@@ -661,6 +672,159 @@ export interface UploadPart {
   url: string;
 }
 
+type UploadPlan = JsonObject & {
+  upload_id: string;
+  already_stored: boolean;
+  part_size: number;
+  parts: UploadPart[];
+};
+
+async function assetDigest(data: AssetData): Promise<string> {
+  const digest = data instanceof Uint8Array ? await sha256Hex(data) : await data.sha256();
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("Expected a SHA-256 digest");
+  return digest;
+}
+
+async function readAsset(data: AssetData, start: number, length: number) {
+  const chunk = data instanceof Uint8Array ? data.subarray(start, start + length) : await data.read(start, length);
+  if (chunk.byteLength !== length) throw new Error("File size changed during upload");
+  return chunk;
+}
+
+/** Shared storage transport for account uploads and single-file deliveries. Never send API credentials to a part URL. */
+async function sendUploadParts(
+  fetcher: typeof fetch, plan: UploadPlan, data: AssetData, key: string,
+  { checkpoints, onProgress }: AssetOptions, saved?: UploadCheckpoint, abort?: () => Promise<unknown>,
+) {
+  const bytes = data.byteLength;
+  const { upload_id, part_size, already_stored } = plan;
+  const count = already_stored ? 0 : Math.ceil(bytes / part_size);
+  if (!upload_id || typeof already_stored !== "boolean" || (saved && saved.upload_id !== upload_id) || !Array.isArray(plan.parts) ||
+      plan.parts.length !== count || (!already_stored && (!Number.isSafeInteger(part_size) || part_size < 1)) ||
+      plan.parts.some((part, i) => part.number !== i + 1)) {
+    throw new VidJutsuError(502, "invalid_upload_plan", "Storage returned an inconsistent upload plan");
+  }
+  const parts = !already_stored && saved?.part_size === part_size ? saved.parts.map(({ number, etag }) => ({ number, etag })) : [];
+  if (parts.length > count || parts.some((part, i) => part.number !== i + 1 || !part.etag?.trim())) {
+    throw new Error("Invalid upload checkpoint. Start a fresh upload");
+  }
+  const parts_resumed = parts.length;
+  const save = () => checkpoints?.save(key, { upload_id, part_size, parts: [...parts] });
+  onProgress?.(already_stored ? "Bytes already stored" : `Upload ${upload_id} · ${parts_resumed} of ${count} parts resumed`);
+  await save();
+  try {
+    for (const part of plan.parts.slice(parts_resumed)) {
+      const start = (part.number - 1) * part_size;
+      const chunk = await readAsset(data, start, Math.min(part_size, bytes - start));
+      let response: Response;
+      try {
+        response = await fetcher(part.url, {
+          method: "PUT", body: chunk as unknown as BodyInit, credentials: "omit", redirect: "error",
+        });
+      } catch {
+        throw new Error(`part ${part.number} failed in transit`);
+      }
+      if (!response.ok || response.redirected) throw new VidJutsuError(response.status, "upload_part_failed", `part ${part.number} was refused`);
+      const etag = response.headers.get("etag");
+      if (!etag) throw new VidJutsuError(502, "upload_part_failed", `part ${part.number} returned no ETag`);
+      parts.push({ number: part.number, etag });
+      await save();
+      onProgress?.(`Sent part ${part.number} of ${count}`);
+    }
+  } catch (error) {
+    if (!checkpoints && abort) await abort().catch(() => undefined);
+    throw error;
+  }
+  return { parts, parts_resumed };
+}
+
+function deliveryScope(project: string, name: string, limit: number) {
+  if (typeof project !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(project)) throw new Error("Invalid delivery project");
+  if (typeof name !== "string" || !name.trim() || !/^[a-zA-Z0-9 _-][a-zA-Z0-9 _.-]{0,119}$/.test(name)) {
+    throw new Error("Use a plain media filename (up to 120 characters)");
+  }
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 512 * 1024 ** 2) throw new Error("Delivery limit must be 1 byte to 512 MiB");
+}
+
+function checkedGrant(value: DeliveryGrant): DeliveryGrant {
+  if (!value || typeof value.grant_id !== "string" || !/^dg_[a-f0-9]{32}$/.test(value.grant_id) ||
+      typeof value.token !== "string" || !/^vjd_[a-f0-9]{64}$/.test(value.token) ||
+      !Number.isSafeInteger(value.expires_at)) throw new Error("Invalid delivery grant");
+  const { grant_id, token, project, name, max_bytes, expires_at } = value;
+  deliveryScope(project, name, max_bytes);
+  if (expires_at <= Math.floor(Date.now() / 1000)) throw new Error("Delivery grant expired");
+  return { grant_id, token, project, name, max_bytes, expires_at };
+}
+
+function deliveryOrigin(value: string) {
+  const origin = value.replace(/\/$/, "");
+  if (!origin.startsWith("https://") || !URL.canParse(origin) || new URL(origin).origin !== origin) {
+    throw new Error("Configure the trusted HTTPS gateway origin separately");
+  }
+  return origin;
+}
+
+// Never propagate a request, a grant, a signed link or untrusted response text in an error.
+async function deliveryPost<T>(fetcher: typeof fetch, url: string, headers: Record<string, string>, body: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetcher(url, {
+      method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+      headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Delivery request failed in transit");
+  }
+  if (!response.ok || response.redirected) {
+    throw new VidJutsuError(response.status, "delivery_rejected", "Delivery request refused");
+  }
+  try {
+    return await response.json() as T;
+  } catch {
+    throw new Error("Invalid delivery response");
+  }
+}
+
+type DeliveryPlan = UploadPlan & Pick<DeliveryGrant, "project" | "name">;
+type Delivered = { receipt: DeliveryReceipt };
+
+/** Deliver one file without an account key. Replaying identical bytes returns the original receipt. */
+export async function deliverMedia(
+  grant: DeliveryGrant, data: AssetData, options: DeliveryOptions = {},
+): Promise<DeliveryReceipt> {
+  const { grant_id, token, project, name, max_bytes } = checkedGrant(grant);
+  const bytes = data.byteLength;
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > max_bytes) throw new Error("File is empty or exceeds the delivery limit");
+  const origin = deliveryOrigin(options.baseUrl ?? DEFAULT_BASE_URL);
+  const fetcher = options.fetch ?? fetch;
+  const endpoint = origin + "/deliveries/" + grant_id;
+  const headers = { authorization: "Bearer " + token, [VERSION_HEADER]: API_VERSION };
+  const sha256 = await assetDigest(data);
+  const key = await sha256Hex(new TextEncoder().encode(JSON.stringify([origin, grant_id, project, name, bytes, sha256])));
+  const plan = await deliveryPost<DeliveryPlan | Delivered>(fetcher, endpoint + "/begin", headers, { sha256, bytes });
+  if (!plan || typeof plan !== "object") throw new Error("Invalid delivery plan");
+  let done: Delivered;
+  if ("receipt" in plan) {
+    done = plan as Delivered;
+  } else {
+    if (plan.project !== project || plan.name !== name) throw new Error("Delivery plan does not match the grant");
+    if (typeof plan.upload_id !== "string" || !/^up_[a-f0-9]{32}$/.test(plan.upload_id) ||
+        !Array.isArray(plan.parts) || !plan.parts.every(part => {
+          if (typeof part?.url !== "string" || !URL.canParse(part.url)) return false;
+          const url = new URL(part.url);
+          return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+        })) throw new Error("Invalid delivery plan");
+    const saved = await options.checkpoints?.load(key);
+    const { parts } = await sendUploadParts(fetcher, plan, data, key, options, saved);
+    done = await deliveryPost<Delivered>(fetcher, endpoint + "/complete", headers, { sha256, bytes, parts });
+  }
+  const receipt = done?.receipt;
+  if (!receipt || receipt.grant_id !== grant_id || receipt.project !== project || receipt.name !== name ||
+      receipt.media !== sha256 || receipt.bytes !== bytes) throw new Error("Delivery receipt does not match the grant and file");
+  await options.checkpoints?.clear(key);
+  return { grant_id, project, name, media: sha256, bytes };
+}
+
 const TERMINAL = new Set(["succeeded", "failed", "canceled"]);
 
 export class VidJutsu {
@@ -808,13 +972,25 @@ export class VidJutsu {
   mediaTranscript(hash: string) {
     return this.request("GET", `/media/${seg(hash)}/transcript`);
   }
-  createUpload(name: string, bytes: number, sha256: string, idempotencyKey?: string) {
-    return this.request<{
-      upload_id: string;
-      already_stored: boolean;
-      part_size: number;
-      parts: UploadPart[];
-    } & JsonObject>("POST", "/uploads", { name, bytes, sha256 }, idempotencyKey);
+  /** Mint a short-lived grant for a single file in this project. Keep its token private. */
+  async createDeliveryGrant(project: string, request: DeliveryGrantRequest): Promise<DeliveryGrant> {
+    const { name, max_bytes, ttl_seconds, sha256 } = request;
+    deliveryScope(project, name, max_bytes);
+    if (ttl_seconds !== undefined && (!Number.isSafeInteger(ttl_seconds) || ttl_seconds < 60 || ttl_seconds > 14400)) {
+      throw new Error("Delivery lifetime must be 60 to 14400 seconds");
+    }
+    if (sha256 !== undefined && (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256))) throw new Error("Expected a SHA-256 digest");
+    const grant = checkedGrant(await deliveryPost<DeliveryGrant>(this.fetcher,
+      deliveryOrigin(this.baseUrl) + `/projects/${project}/delivery-grants`, this.headers(),
+      { name, max_bytes, ttl_seconds, sha256 }));
+    if (grant.project !== project || grant.name !== name || grant.max_bytes !== max_bytes) {
+      throw new Error("Delivery grant does not match the requested file");
+    }
+    return grant;
+  }
+
+  createUpload(name: string, bytes: number, sha256: string, idempotencyKey?: string, project?: string) {
+    return this.request<UploadPlan>("POST", "/uploads", { name, bytes, sha256, project }, idempotencyKey);
   }
   completeUpload(uploadId: string, parts: { number: number; etag: string }[], options: { source?: JsonObject; project?: string } = {}) {
     return this.request<Ingested>("POST", `/uploads/${seg(uploadId)}/complete`, { parts, ...options });
@@ -823,32 +999,116 @@ export class VidJutsu {
     return this.request("DELETE", `/uploads/${seg(uploadId)}`);
   }
 
-  /**
-   * Upload a file's bytes straight to storage and add it to your library:
-   * create_upload, PUT each part to its presigned link, complete_upload.
-   */
+  /** Reissue part links only after the server matches this exact file in the caller's account. */
+  resumeUpload(uploadId: string, name: string, bytes: number, sha256: string) {
+    return this.request<UploadPlan>("POST", `/uploads/${seg(uploadId)}/resume`, { name, bytes, sha256 });
+  }
+
+  /** Legacy upload without project attachment. Use uploadAsset to register the result or resume after a restart. */
   async upload(name: string, data: Uint8Array, options: { source?: JsonObject; project?: string } = {}): Promise<Ingested> {
-    const sha256 = await sha256Hex(data);
-    const started = await this.createUpload(name, data.byteLength, sha256, `upload-${sha256}`);
-    if (started.already_stored) return this.completeUpload(started.upload_id, [], options);
-    try {
-      const parts = [];
-      for (const part of started.parts) {
-        const start = (part.number - 1) * started.part_size;
-        const chunk = data.subarray(start, Math.min(start + started.part_size, data.byteLength));
-        const response = await this.fetcher(part.url, { method: "PUT", body: chunk as unknown as BodyInit });
-        if (!response.ok) {
-          throw new VidJutsuError(response.status, "upload_part_failed", `part ${part.number} was refused`);
-        }
-        const etag = response.headers.get("etag");
-        if (!etag) throw new VidJutsuError(502, "upload_part_failed", `part ${part.number} returned no ETag`);
-        parts.push({ number: part.number, etag });
-      }
-      return await this.completeUpload(started.upload_id, parts, options);
-    } catch (error) {
-      await this.abortUpload(started.upload_id).catch(() => undefined);
-      throw error;
+    const { ingested } = await this.transfer({ kind: "media", name, data, ...options }, {});
+    return ingested;
+  }
+
+  /** Upload playable media or pin an exact editable source version. Does not modify a timeline or shot list. */
+  uploadAsset(asset: MediaAsset, options?: AssetOptions): Promise<UploadedMedia>;
+  uploadAsset(asset: SourceAsset, options?: AssetOptions): Promise<RegisteredSource>;
+  async uploadAsset(asset: MediaAsset | SourceAsset, options: AssetOptions = {}): Promise<UploadedMedia | RegisteredSource> {
+    preflightAsset(asset);
+    if (asset.kind !== "media") return this.uploadSource(asset, options);
+    const { ingested, key, ...receipt } = await this.transfer(asset, options);
+    const { media } = ingested;
+    // A still converted to PNG points back to the exact original in lineage.
+    if (!media?.id || !/^[a-f0-9]{64}$/.test(media.asset_hash) ||
+        (media.asset_hash !== receipt.sha256 && !(ingested.converted === true && media.lineage?.[0] === receipt.sha256))) {
+      throw new VidJutsuError(502, "media_mismatch", "The completed media does not match the uploaded SHA-256");
     }
+    let attachment: RegisteredMedia | undefined;
+    if (asset.project) {
+      attachment = await this.attachMedia(asset.project, { name: asset.name, media: media.asset_hash });
+      if (attachment.media !== media.asset_hash || attachment.project !== asset.project || attachment.name !== asset.name) {
+        throw new VidJutsuError(502, "attachment_mismatch", "The project did not confirm this media hash");
+      }
+    }
+    await options.checkpoints?.clear(key);
+    return { ...ingested, ...receipt, ...(attachment && { attachment }) };
+  }
+
+  private async transfer(asset: MediaAsset, { checkpoints, onProgress }: AssetOptions) {
+    const { data, name, project, source } = asset;
+    const bytes = data.byteLength;
+    const sha256 = await assetDigest(data);
+    const key = await sha256Hex(new TextEncoder().encode(JSON.stringify([this.baseUrl, project, name, bytes, sha256])));
+    let saved = await checkpoints?.load(key);
+    let resumed: UploadPlan | undefined;
+    if (saved) {
+      try {
+        resumed = await this.resumeUpload(saved.upload_id, name, bytes, sha256);
+      } catch (error) {
+        // Only a confirmed expiration permits opening another upload. Never guess on a timeout or permission error.
+        if (!(error instanceof VidJutsuError && error.status === 400 && error.message === "this upload expired; begin a new upload")) {
+          throw error;
+        }
+        onProgress?.("The upload expired. Starting again with a fresh reservation");
+        saved = undefined;
+      }
+    }
+    const plan = resumed ?? await this.createUpload(name, bytes, sha256, `upload-${key}`, project);
+    const { upload_id, already_stored } = plan;
+    const { parts, parts_resumed } = await sendUploadParts(
+      this.fetcher, plan, data, key, { checkpoints, onProgress }, saved, () => this.abortUpload(upload_id),
+    );
+    // A lost response here may mean success. Never abort a completion of unknown outcome.
+    const ingested = await this.completeUpload(upload_id, parts, { project, source });
+    return { ingested, key, upload_id, sha256, already_stored, parts_resumed };
+  }
+
+  private async uploadSource(asset: SourceAsset, options: AssetOptions): Promise<RegisteredSource> {
+    const { files, kind, name, project, entry } = asset;
+    const byHash = new Map<string, AssetData>();
+    const refs: GraphicsFileRef[] = [];
+    for (const { path, data } of files) {
+      const sha256 = await assetDigest(data);
+      byHash.set(sha256, data);
+      refs.push({ path, sha256, bytes: data.byteLength });
+    }
+    // Send hashes even for text. A restart asks storage only for bytes still missing.
+    const plan = await this.graphicsFiles(refs);
+    const total = refs.reduce((n, file) => n + file.bytes, 0);
+    if (!plan.bundle || plan.bytes !== total || plan.files !== files.length) {
+      throw new VidJutsuError(502, "invalid_bundle", "The source file count or byte total changed");
+    }
+    for (const file of plan.missing) {
+      const data = byHash.get(file.sha256);
+      if (!data || file.bytes !== data.byteLength) throw new Error("Storage requested an unknown source file");
+      const bytes = await readAsset(data, 0, file.bytes);
+      if (await sha256Hex(bytes) !== file.sha256) throw new Error(`${file.paths[0]} changed during upload`);
+      options.onProgress?.(`Sending ${file.paths[0]} (${file.bytes} bytes)`);
+      await this.putMissing([file], new Map([[file.sha256, bytes]]));
+    }
+    const result = await this.registerSource(project, { name, kind, bundle: plan.bundle, entry });
+    const source = result.source;
+    if (result.project !== project || source?.name !== name || source.bundle !== plan.bundle || source.source_version !== plan.bundle ||
+        source.files !== plan.files || source.bytes !== plan.bytes || source.kind !== kind || (source.entry ?? undefined) !== entry) {
+      throw new VidJutsuError(502, "source_mismatch", "The project did not confirm this source version");
+    }
+    return result;
+  }
+
+  attachMedia(project: string, body: { name: string; media: string }) {
+    return this.request<RegisteredMedia>("POST", `/projects/${seg(project)}/media`, body);
+  }
+  registerSource(project: string, body: { name: string; kind: SourceKind; bundle: string; entry?: string }) {
+    if (body.kind !== "browser" && body.kind !== "input") throw new Error("Choose a browser or input source");
+    return this.request<RegisteredSource>("POST", `/projects/${seg(project)}/sources`, body);
+  }
+  sources(project: string) {
+    return this.request<{
+      project: string;
+      sources: ProjectSource[];
+      takes: ProjectTake[];
+      media: { name: string; media: string }[];
+    }>("GET", `/projects/${seg(project)}/sources`);
   }
 
   // ---- Projects ----
@@ -885,17 +1145,51 @@ export class VidJutsu {
   }
   /**
    * Create a project. `template` is the shot list template its columns come from
-   * (default `talking_head`; see `templates()`). The answer's `shot_list` says which.
+   * (default `talking_head`; see `templates()`). Alternatively pin a named `project_template` version.
    */
-  init(project: string, options: { template?: string; idempotencyKey?: string; tags?: Record<string, string> } | string = {}) {
-    const { template, idempotencyKey, tags } =
-      typeof options === "string" ? { template: undefined, idempotencyKey: options, tags: undefined } : options;
+  init(project: string, options: {
+    template?: string;
+    project_template?: ProjectTemplateRef;
+    idempotencyKey?: string;
+    tags?: Record<string, string>;
+  } | string = {}) {
+    const { template, project_template, idempotencyKey, tags } =
+      typeof options === "string" ? { idempotencyKey: options } : options;
+    if (template && project_template) throw new Error("Choose a project template or a shot list template");
     return this.request("POST", "/projects", {
       project,
       ...(template ? { template } : {}),
+      ...(project_template ? { project_template } : {}),
       ...(tags && Object.keys(tags).length ? { tags } : {}),
       idempotency_key: idempotencyKey,
     });
+  }
+  /** Read the canonical project map without downloading the timeline or signed links. */
+  manifest(project: string) {
+    return this.request<ProjectManifest>("GET", `/projects/${seg(project)}/manifest`);
+  }
+  projectTemplates() {
+    return this.request<{ templates: SavedProjectTemplate[] }>("GET", "/project-templates");
+  }
+  saveProjectTemplate(body: ProjectTemplate) {
+    return this.request<{ template: SavedProjectTemplate }>("POST", "/project-templates", body);
+  }
+  /** Enqueue an exact source version. Retry with the same inputs and a confirmed failed retry_attempt. */
+  submitProduction(project: string, request: ProductionRequest) {
+    if (request?.kind !== "graphics") throw new Error("Only graphics jobs can be submitted here");
+    return this.request<ProductionJob>("POST", `/projects/${seg(project)}/production`, request);
+  }
+  /** One compact status read across projects. */
+  productionJobs(projects: string[]) {
+    if (!projects.length || projects.some(id => !id.trim() || id.includes(","))) throw new Error("Give one or more project ids");
+    const ids = [...new Set(projects)];
+    if (ids.length > 10) throw new Error("Read at most 10 projects per request");
+    const projectsParam = ids.join(",");
+    return this.request<{ jobs: ProductionStatus[] }>("GET", `/production/jobs${query({ projects: projectsParam })}`);
+  }
+  /** Finish pending registration of an existing result before retrying. */
+  reconcileJob(jobId: string) {
+    return this.request<ProductionJob>("POST", `/jobs/${seg(jobId)}/reconcile`);
   }
   /** The current timeline (or an earlier revision), with who is in the project right now (presence, working_on). */
   show(project: string, options: { revision?: string } = {}) {
@@ -1745,7 +2039,7 @@ export class VidJutsu {
       const data = byHash.get(file.sha256);
       if (!data) throw new VidJutsuError(400, "graphics_file_unknown", `no bytes for ${file.paths.join(", ")}`);
       onUpload?.(file);
-      const response = await this.fetcher(file.put_url, { method: "PUT", body: data as unknown as BodyInit });
+      const response = await this.fetcher(file.put_url, { method: "PUT", body: data as unknown as BodyInit, credentials: "omit", redirect: "error" });
       if (!response.ok) {
         throw new VidJutsuError(response.status, "graphics_upload_failed", `${file.paths[0]} was refused (HTTP ${response.status})`);
       }

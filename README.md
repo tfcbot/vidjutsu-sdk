@@ -69,6 +69,112 @@ vidjutsu captions film --format vtt      # the captions as a WebVTT file
 vidjutsu bug "Render stuck at 90%" --project film --logs agent.log  # tell the VidJutsu team (free)
 ```
 
+## Reusable project production
+
+Start from a named setup. Save changes under a new version. A Project Template
+can include Style ids and named media pinned by SHA-256. Styles describe the
+look. Creative instructions stay with the author. Existing `--template` still
+chooses only the Shot List columns.
+
+```sh
+vidjutsu project-templates save - <<'JSON'
+{
+  "name": "Portrait", "version": 1, "canvas": "9:16",
+  "tracks": [{"id":"v1","kind":"video"},{"id":"a1","kind":"audio"}],
+  "columns": [{"id":"takes","type":"takes","name":"Takes"}],
+  "styles": [], "assets": []
+}
+JSON
+vidjutsu init episode --project-template Portrait@1
+vidjutsu upload voice.wav --project episode
+vidjutsu upload ./title --source browser --entry index.html --project episode
+vidjutsu upload ./props --source input --project episode
+vidjutsu sources episode
+vidjutsu manifest episode
+```
+
+Upload a dedicated folder of editable files and dependencies. The CLI skips
+hidden entries and refuses symbolic links. Keep credentials outside the folder.
+Bundles allow 4,000 files, 512 MiB per file and 2 GiB total. Use `browser`
+for a graphics scene and `input` for a reusable bundle of files. Media uploads
+are subject to the account's plan.
+
+Run the same command again to resume. A source bundle sends only missing file
+contents. For media, the CLI keeps just the upload id, part size and ETags in
+`$XDG_STATE_HOME/vidjutsu/uploads` (default `~/.local/state/vidjutsu/uploads`).
+It requests fresh links and removes the checkpoint after verification. Use
+`--fresh` to ignore a damaged checkpoint. In the SDK, pass an
+`UploadCheckpoints` implementation as `{ checkpoints }` to `uploadAsset` for
+multipart recovery across processes. The service owns job state.
+
+```ts
+const { source } = await client.uploadAsset({
+  project: "episode", kind: "browser", name: "Title", entry: "index.html",
+  files: [{ path: "index.html", data: htmlBytes }],
+});
+const request = {
+  kind: "graphics" as const, source_version: source.source_version,
+  film: { width: 720, height: 1280, fps: 30, scenes: [{ seconds: 4 }] },
+};
+const job = await client.submitProduction("episode", request);
+console.log(job.job_id, await client.productionJobs(["episode", "next-episode"]));
+const map = await client.manifest("episode");
+console.log(map.timeline.revision, map.takes, map.latest_export);
+```
+
+`vidjutsu production submit episode job.json` takes the same request JSON.
+Use `production status episode next-episode` after reconnecting. If output
+registration is pending, run `production reconcile <job_id>` first. For a confirmed failed
+attempt, use `production retry episode job.json --attempt <n>` with the original
+inputs and the attempt number on the job. A successful result is reused.
+Pick takes in the Shot List and apply cuts through `edit` with `expected_head`.
+The Manifest is read-only. A new source version leaves prior takes intact.
+
+### Let another process deliver one file
+
+A signed-in client can issue a short-lived grant for one media file in an
+existing project. Specify a maximum size of 1 byte to 512 MiB. Add
+`--sha256 <lowercase-hex>` to require a particular file. The default lifetime
+is one hour. Set `--ttl-seconds` to a value between 60 and 14400.
+
+```sh
+vidjutsu delivery grant episode --name take.mp4 --max-bytes 52428800 \
+  --ttl-seconds 900 --out grant.json
+```
+
+The command creates a new private file (mode 600). Keep it out of logs,
+repositories and source uploads. Send it privately to the recipient. Configure
+the trusted gateway separately with `VIDJUTSU_API_URL` if using a custom origin.
+The recipient needs only the grant and the media.
+
+```sh
+vidjutsu delivery send take.mp4 --grant grant.json
+```
+
+For direct handoff over a private pipe, use `--out -` on the issuing command and
+`--grant -` on the receiving command. Keep the token out of command arguments.
+The sender never reads the account key. Repeating the send with the same grant
+and file before expiry resumes interrupted parts or returns the original
+receipt. Check its project, filename and media hash before choosing the take.
+
+```ts
+import { deliverMedia } from "vidjutsu";
+
+// In the signed-in client
+const grant = await client.createDeliveryGrant("episode", {
+  name: "take.mp4", max_bytes: 52428800, ttl_seconds: 900,
+});
+
+// In the receiving process, after private handoff
+const receipt = await deliverMedia(grant, mediaBytes);
+console.log(receipt.project, receipt.name, receipt.media);
+```
+
+The helper accepts `{ baseUrl, fetch, checkpoints, onProgress }` as an optional
+third argument. Use the recipient's trusted HTTPS gateway origin for `baseUrl`.
+The grant authorizes only the delivery requests. Storage receives the signed
+part URLs without account or grant headers.
+
 ## Motion graphics
 
 Write a scene as an HTML page that defines `window.render(t)` (draw time `t`
@@ -387,7 +493,8 @@ REST operations, and the SDK has one method for each:
 
 | Area | Tools |
 | --- | --- |
-| Media | `ingest`, `create_upload`, `complete_upload`, `abort_upload`, `media_url`, `make_preview`, `media_preview`, `make_transcript`, `media_transcript` |
+| Project production | `register_source`, `production_sources`, `attach_media`, `submit_production`, `production_jobs`, `reconcile_production`, `project_manifest`, `project_templates`, `save_project_template` |
+| Media | `ingest`, `create_upload`, `resume_upload`, `complete_upload`, `abort_upload`, `media_url`, `make_preview`, `media_preview`, `make_transcript`, `media_transcript` |
 | Projects | `list_projects`, `init`, `set_project_tags`, `list_tags`, `import_timeline`, `show`, `head`, `edit`, `level`, `timeline_words`, `files`, `search_words` |
 | History | `history`, `undo`, `restore` |
 | Shot list | `shot_list`, `get_shot`, `shot_list_edit`, `shot_list_import`, `templates`, `save_template`, `delete_template` |
