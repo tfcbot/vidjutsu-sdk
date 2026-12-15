@@ -156,7 +156,7 @@ describe("source bundles", () => {
     expect(() => preflightAsset({ ...asset, files: [input("x"), input("x/y")] })).toThrow("conflicting");
     expect(() => preflightAsset({ ...asset, files: [input("x"), input("x")] })).toThrow("Duplicate");
     expect(() => preflightAsset({ ...asset, files: [input("x")], entry: "missing" })).toThrow("missing");
-    expect(() => preflightAsset({ ...asset, files: [input("x")], kind: "blender" })).toThrow(".blend");
+    expect(() => preflightAsset({ ...asset, files: [input("x")], kind: "legacy" } as unknown as SourceAsset)).toThrow("browser or input");
     const max = 512 * 1024 ** 2;
     expect(() => preflightAsset({ ...asset, files: [input("x", max + 1)] })).toThrow("512 MiB");
     const full = ["a", "b", "c", "d"].map(path => input(path, max));
@@ -168,6 +168,20 @@ describe("source bundles", () => {
     expect(sourceFiles(join(root, "bundle"))).toEqual([]);
     symlinkSync(join(root, "bundle", ".env"), join(root, "bundle", "input"));
     expect(() => sourceFiles(join(root, "bundle"))).toThrow("regular file");
+  });
+
+  test("legacy source kinds remain readable without enabling new registrations or job kinds", async () => {
+    const calls: string[] = [];
+    const api = localApi(path => {
+      calls.push(path);
+      return json({ sources: [{ name: "Original", kind: "legacy", source_version: "gb_a" }] });
+    });
+    const [old] = (await api.sources("film")).sources;
+    expect(old.kind).toBe("legacy");
+    expect((await api.manifest("film")).sources[0].kind).toBe("legacy");
+    expect(() => api.registerSource("film", { ...old, kind: old.kind as SourceAsset["kind"] })).toThrow("browser or input");
+    expect(() => api.submitProduction("film", { kind: old.kind } as ProductionRequest)).toThrow("Only graphics");
+    expect(calls).toEqual(["/projects/film/sources", "/projects/film/manifest"]);
   });
 
   test("two projects pin the same source bytes, keeping dependencies and sending only missing files", async () => {

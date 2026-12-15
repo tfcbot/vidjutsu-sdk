@@ -1,20 +1,24 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { mkdir, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
-import type { AssetData, ProjectTemplateRef, SourceAsset, UploadCheckpoints } from "../assets";
+import { deliverMedia } from "../client";
+import type { AssetData, DeliveryGrant, ProjectTemplateRef, SourceAsset, UploadCheckpoints } from "../assets";
 import type { Cli } from "./graphics";
 
 export const PRODUCTION_HELP = `Project production
-  upload <folder | file> --project <p> --source browser|blender|input [--entry <path>] [--name <name>]
-                                     Pin an editable source and its dependencies. Blender needs a .blend entry.
+  upload <folder | file> --project <p> --source browser|input [--entry <path>] [--name <name>]
+                                     Pin an editable source and its dependencies.
+  delivery grant <project> --name <name> --max-bytes <n> [--ttl-seconds <n>] [--sha256 <hash>] --out <file | ->
+                                     Authorize one media upload. Save privately or pipe directly.
+  delivery send <file> --grant <file | ->   Upload only the granted file without an account key
   sources <project>                  Exact sources, media and rendered takes
   manifest <project>                 Current revisions, picks, sources, jobs and last export
   project-templates [list | save <template.json | ->]
   production submit <project> <job.json | ->       Queue work without waiting
   production status <project...>     One status read across projects
-  production reconcile <job_id>      Check a provider submission of uncertain outcome
+  production reconcile <job_id>      Finish pending output registration
   production retry <project> <job.json | -> --attempt <n>    Retry a confirmed failed attempt
   status <job_id> | cancel <job_id>  Inspect or cancel one job`;
 
@@ -110,11 +114,10 @@ export async function uploadAsset(rest: string[], args: Args, cli: Cli) {
   const entry = flag(args, "entry");
   const api = cli.client();
   if (args.flags.source !== undefined) {
-    if (kind !== "browser" && kind !== "blender" && kind !== "input") return fail("Use --source browser, blender or input");
+    if (kind !== "browser" && kind !== "input") return fail("Use --source browser or input");
     const files = sourceFiles(path);
     const source = await api.uploadAsset({
-      kind, project: need(project, "--project"), name, files,
-      entry: entry ?? (kind === "blender" && files.length === 1 ? files[0].path : undefined),
+      kind, project: need(project, "--project"), name, files, entry,
     }, { onProgress: say });
     say(`${source.reused ? "Reused" : "Registered"} ${source.source.source_version} (${files.length} files)`);
     return print(source);
@@ -127,6 +130,59 @@ export async function uploadAsset(rest: string[], args: Args, cli: Cli) {
   });
   say(`Media ${result.media.id} (${result.sha256})`);
   return print(result);
+}
+
+// A real pipe is required for secret output. Shell redirection can create a world-readable file.
+function isPipe(fd: number) {
+  const stat = fstatSync(fd);
+  return stat.isFIFO() || stat.isSocket();
+}
+
+function readGrant(path: string): DeliveryGrant {
+  let fd: number | undefined;
+  try {
+    fd = path === "-" ? 0 : openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const file = fstatSync(fd);
+    const privateFile = file.isFile() && !(file.mode & 0o077) && file.size <= 8192;
+    if (!privateFile && !(path === "-" && isPipe(fd))) throw new Error();
+    return JSON.parse(readFileSync(fd, "utf8"));
+  } catch {
+    // JSON errors can include the secret itself.
+    throw new Error("Read the grant from a private JSON file (mode 600) or a pipe with --grant -");
+  } finally {
+    if (path !== "-" && fd !== undefined) closeSync(fd);
+  }
+}
+
+export async function delivery(rest: string[], args: Args, cli: Cli) {
+  const { need, print, fail, say } = cli;
+  const [action, value] = rest;
+  const option = (name: string) => need(cli.flag(args, name), "--" + name);
+  if (rest.length !== 2 || (action !== "grant" && action !== "send")) return fail("Use delivery grant <project> or delivery send <file>");
+  const allowed = action === "grant" ? ["name", "max-bytes", "ttl-seconds", "sha256", "out"] : ["grant"];
+  if (Object.keys(args.flags).some(key => !allowed.includes(key))) return fail("Unknown delivery option. See vidjutsu --help");
+  if (action === "grant") {
+    const path = option("out");
+    if (path === "-" && !isPipe(1)) return fail("Pipe the grant directly to the recipient or provide a private output path");
+    if (path !== "-" && existsSync(path)) return fail("Choose a new file for this grant");
+    const grant = await cli.client().createDeliveryGrant(value, {
+      name: option("name"), max_bytes: Number(option("max-bytes")),
+      ttl_seconds: args.flags["ttl-seconds"] === undefined ? undefined : Number(option("ttl-seconds")),
+      sha256: args.flags.sha256 === undefined ? undefined : option("sha256"),
+    });
+    if (path === "-") return print(grant);
+    await writeFile(path, JSON.stringify(grant) + "\n", { mode: 0o600, flag: "wx" });
+    const { token, ...summary } = grant;
+    return print(summary);
+  }
+  // The recipient never initializes a signed-in account client or reads a saved key.
+  const grant = readGrant(option("grant"));
+  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  const receipt = await deliverMedia(grant, localFile(value, lstatSync(value)), {
+    baseUrl: process.env.VIDJUTSU_API_URL,
+    checkpoints: checkpoints(join(state, "vidjutsu", "uploads")), onProgress: say,
+  });
+  return print(receipt);
 }
 
 export async function production(command: string, rest: string[], args: Args, cli: Cli) {

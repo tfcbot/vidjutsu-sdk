@@ -12,7 +12,7 @@ import { GRAPHICS_HELP, graphics } from "./graphics";
 import { checkSources, ingestAll } from "./ingest";
 import { PUBLISHING_COMMANDS, PUBLISHING_HELP, publishing } from "./publishing";
 import { tagFlags, tags } from "./tags";
-import { PRODUCTION_HELP, production, templateRef, uploadAsset } from "./production";
+import { PRODUCTION_HELP, delivery, production, templateRef, uploadAsset } from "./production";
 import { VERSION } from "./version";
 
 const HELP = `vidjutsu ${VERSION}: video editing for agents, in the cloud.
@@ -346,6 +346,8 @@ async function run(argv: string[]) {
       }
       return fail(`unknown billing action ${action}`);
     }
+    case "delivery":
+      return delivery(rest, args, { client, print, say, fail, need, flag });
     case "upload":
       return uploadAsset(rest, args, { client, print, say, fail, need, flag });
     case "manifest":

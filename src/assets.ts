@@ -7,7 +7,7 @@ export type AssetData = Uint8Array | {
   read(offset: number, length: number): Promise<Uint8Array>;
 };
 export type MediaAsset = { kind: "media"; name: string; data: AssetData; project?: string; source?: JsonObject };
-export type SourceKind = "browser" | "blender" | "input";
+export type SourceKind = "browser" | "input";
 export type SourceAsset = {
   kind: SourceKind;
   name: string;
@@ -17,7 +17,8 @@ export type SourceAsset = {
 };
 export type ProjectSource = {
   name: string;
-  kind: SourceKind;
+  /** Historical projects may contain other source kinds. Only SourceKind can be registered. */
+  kind: string;
   bundle: string;
   source_version: string;
   entry?: string | null;
@@ -49,6 +50,35 @@ export type AssetOptions = {
   checkpoints?: UploadCheckpoints;
   onProgress?: (message: string) => void;
 };
+/** A single project file. Optionally require its exact SHA-256 at delivery. */
+export type DeliveryGrantRequest = {
+  name: string;
+  max_bytes: number;
+  ttl_seconds?: number;
+  sha256?: string;
+};
+/** Sensitive. Pass only to the worker delivering this file. */
+export type DeliveryGrant = {
+  grant_id: string;
+  token: string;
+  project: string;
+  name: string;
+  max_bytes: number;
+  expires_at: number;
+};
+export type DeliveryReceipt = {
+  grant_id: string;
+  project: string;
+  name: string;
+  media: string;
+  bytes: number;
+};
+export type DeliveryOptions = AssetOptions & {
+  /** Trusted HTTPS gateway origin from the worker configuration. */
+  baseUrl?: string;
+  fetch?: typeof fetch;
+};
+
 export type ProjectTemplateRef = { name: string; version: number };
 export type ProjectTemplate = ProjectTemplateRef & {
   canvas: "16:9" | "9:16";
@@ -59,22 +89,21 @@ export type ProjectTemplate = ProjectTemplateRef & {
 };
 export type SavedProjectTemplate = ProjectTemplate & { id: string };
 export type ProductionRequest = {
+  kind: "graphics";
   source_version: string;
+  film: GraphicsFilm;
+  name?: string;
+  max_vcpu_seconds?: number;
   depends_on?: string[];
   /** Only retry a confirmed failed attempt at this number. */
   retry_attempt?: number;
-} & (
-  | { kind: "graphics"; film: GraphicsFilm; name?: string; max_vcpu_seconds?: number }
-  | { kind: "blender"; first: number; last: number; preset: string; renderer_build: string }
-);
+};
 export type ProductionJob = RenderJob & {
   project: string;
   kind: string;
   source_version?: string;
-  provider_id?: string | null;
   attempt?: number;
   depends_on?: string[];
-  uncertain?: boolean;
   registration_pending?: boolean;
 };
 export type ProductionStatus = JsonObject & {
@@ -84,8 +113,6 @@ export type ProductionStatus = JsonObject & {
   state: RenderJob["state"] | "unavailable" | "missing";
   source_version?: string;
   attempt?: number;
-  provider_id?: string;
-  uncertain?: boolean;
   registration_pending?: boolean;
 };
 export type ManifestExport = {
@@ -122,6 +149,7 @@ export function preflightAsset(asset: MediaAsset | SourceAsset): void {
     if (!/^[a-zA-Z0-9 _-][a-zA-Z0-9 _.-]{0,119}$/.test(asset.name)) throw new Error("Use a plain media filename (up to 120 characters)");
     return;
   }
+  if (asset.kind !== "browser" && asset.kind !== "input") throw new Error("Choose a browser or input source");
   if (!asset.project?.trim()) throw new Error("A source needs a project");
   if (asset.files.length === 0 || asset.files.length > 4000) throw new Error("Send 1 to 4,000 source files");
   const paths = new Set(asset.files.map(file => file.path));
@@ -140,5 +168,4 @@ export function preflightAsset(asset: MediaAsset | SourceAsset): void {
   }
   if (total > 2048 * MiB) throw new Error("Source bundle exceeds 2 GiB");
   if (asset.entry !== undefined && !paths.has(asset.entry)) throw new Error("Source entry is missing from the bundle");
-  if (asset.kind === "blender" && !asset.entry?.endsWith(".blend")) throw new Error("Supply a packed .blend entry");
 }

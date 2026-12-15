@@ -7,7 +7,7 @@
 // link that fixes them (checkout_url, top_up_url, portal_url or upgrade_url).
 
 import {
-  preflightAsset,
+  preflightAsset, type UploadCheckpoint, type DeliveryGrant, type DeliveryGrantRequest, type DeliveryOptions, type DeliveryReceipt,
   type AssetData, type AssetOptions, type MediaAsset, type SourceAsset, type SourceKind,
   type ProjectSource, type ProjectTake, type RegisteredSource, type RegisteredMedia, type UploadedMedia,
   type ProductionJob, type ProductionStatus, type ProductionRequest, type ProjectManifest, type ProjectTemplate,
@@ -691,6 +691,140 @@ async function readAsset(data: AssetData, start: number, length: number) {
   return chunk;
 }
 
+/** Shared storage transport for account uploads and single-file deliveries. Never send API credentials to a part URL. */
+async function sendUploadParts(
+  fetcher: typeof fetch, plan: UploadPlan, data: AssetData, key: string,
+  { checkpoints, onProgress }: AssetOptions, saved?: UploadCheckpoint, abort?: () => Promise<unknown>,
+) {
+  const bytes = data.byteLength;
+  const { upload_id, part_size, already_stored } = plan;
+  const count = already_stored ? 0 : Math.ceil(bytes / part_size);
+  if (!upload_id || typeof already_stored !== "boolean" || (saved && saved.upload_id !== upload_id) || !Array.isArray(plan.parts) ||
+      plan.parts.length !== count || (!already_stored && (!Number.isSafeInteger(part_size) || part_size < 1)) ||
+      plan.parts.some((part, i) => part.number !== i + 1)) {
+    throw new VidJutsuError(502, "invalid_upload_plan", "Storage returned an inconsistent upload plan");
+  }
+  const parts = !already_stored && saved?.part_size === part_size ? saved.parts.map(({ number, etag }) => ({ number, etag })) : [];
+  if (parts.length > count || parts.some((part, i) => part.number !== i + 1 || !part.etag?.trim())) {
+    throw new Error("Invalid upload checkpoint. Start a fresh upload");
+  }
+  const parts_resumed = parts.length;
+  const save = () => checkpoints?.save(key, { upload_id, part_size, parts: [...parts] });
+  onProgress?.(already_stored ? "Bytes already stored" : `Upload ${upload_id} · ${parts_resumed} of ${count} parts resumed`);
+  await save();
+  try {
+    for (const part of plan.parts.slice(parts_resumed)) {
+      const start = (part.number - 1) * part_size;
+      const chunk = await readAsset(data, start, Math.min(part_size, bytes - start));
+      let response: Response;
+      try {
+        response = await fetcher(part.url, {
+          method: "PUT", body: chunk as unknown as BodyInit, credentials: "omit", redirect: "error",
+        });
+      } catch {
+        throw new Error(`part ${part.number} failed in transit`);
+      }
+      if (!response.ok || response.redirected) throw new VidJutsuError(response.status, "upload_part_failed", `part ${part.number} was refused`);
+      const etag = response.headers.get("etag");
+      if (!etag) throw new VidJutsuError(502, "upload_part_failed", `part ${part.number} returned no ETag`);
+      parts.push({ number: part.number, etag });
+      await save();
+      onProgress?.(`Sent part ${part.number} of ${count}`);
+    }
+  } catch (error) {
+    if (!checkpoints && abort) await abort().catch(() => undefined);
+    throw error;
+  }
+  return { parts, parts_resumed };
+}
+
+function deliveryScope(project: string, name: string, limit: number) {
+  if (typeof project !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(project)) throw new Error("Invalid delivery project");
+  if (typeof name !== "string" || !name.trim() || !/^[a-zA-Z0-9 _-][a-zA-Z0-9 _.-]{0,119}$/.test(name)) {
+    throw new Error("Use a plain media filename (up to 120 characters)");
+  }
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 512 * 1024 ** 2) throw new Error("Delivery limit must be 1 byte to 512 MiB");
+}
+
+function checkedGrant(value: DeliveryGrant): DeliveryGrant {
+  if (!value || typeof value.grant_id !== "string" || !/^dg_[a-f0-9]{32}$/.test(value.grant_id) ||
+      typeof value.token !== "string" || !/^vjd_[a-f0-9]{64}$/.test(value.token) ||
+      !Number.isSafeInteger(value.expires_at)) throw new Error("Invalid delivery grant");
+  const { grant_id, token, project, name, max_bytes, expires_at } = value;
+  deliveryScope(project, name, max_bytes);
+  if (expires_at <= Math.floor(Date.now() / 1000)) throw new Error("Delivery grant expired");
+  return { grant_id, token, project, name, max_bytes, expires_at };
+}
+
+function deliveryOrigin(value: string) {
+  const origin = value.replace(/\/$/, "");
+  if (!origin.startsWith("https://") || !URL.canParse(origin) || new URL(origin).origin !== origin) {
+    throw new Error("Configure the trusted HTTPS gateway origin separately");
+  }
+  return origin;
+}
+
+// Never propagate a request, a grant, a signed link or untrusted response text in an error.
+async function deliveryPost<T>(fetcher: typeof fetch, url: string, headers: Record<string, string>, body: object): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetcher(url, {
+      method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+      headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Delivery request failed in transit");
+  }
+  if (!response.ok || response.redirected) {
+    throw new VidJutsuError(response.status, "delivery_rejected", "Delivery request refused");
+  }
+  try {
+    return await response.json() as T;
+  } catch {
+    throw new Error("Invalid delivery response");
+  }
+}
+
+type DeliveryPlan = UploadPlan & Pick<DeliveryGrant, "project" | "name">;
+type Delivered = { receipt: DeliveryReceipt };
+
+/** Deliver one file without an account key. Replaying identical bytes returns the original receipt. */
+export async function deliverMedia(
+  grant: DeliveryGrant, data: AssetData, options: DeliveryOptions = {},
+): Promise<DeliveryReceipt> {
+  const { grant_id, token, project, name, max_bytes } = checkedGrant(grant);
+  const bytes = data.byteLength;
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > max_bytes) throw new Error("File is empty or exceeds the delivery limit");
+  const origin = deliveryOrigin(options.baseUrl ?? DEFAULT_BASE_URL);
+  const fetcher = options.fetch ?? fetch;
+  const endpoint = origin + "/deliveries/" + grant_id;
+  const headers = { authorization: "Bearer " + token, [VERSION_HEADER]: API_VERSION };
+  const sha256 = await assetDigest(data);
+  const key = await sha256Hex(new TextEncoder().encode(JSON.stringify([origin, grant_id, project, name, bytes, sha256])));
+  const plan = await deliveryPost<DeliveryPlan | Delivered>(fetcher, endpoint + "/begin", headers, { sha256, bytes });
+  if (!plan || typeof plan !== "object") throw new Error("Invalid delivery plan");
+  let done: Delivered;
+  if ("receipt" in plan) {
+    done = plan as Delivered;
+  } else {
+    if (plan.project !== project || plan.name !== name) throw new Error("Delivery plan does not match the grant");
+    if (typeof plan.upload_id !== "string" || !/^up_[a-f0-9]{32}$/.test(plan.upload_id) ||
+        !Array.isArray(plan.parts) || !plan.parts.every(part => {
+          if (typeof part?.url !== "string" || !URL.canParse(part.url)) return false;
+          const url = new URL(part.url);
+          return url.protocol === "https:" && !url.username && !url.password && !url.hash;
+        })) throw new Error("Invalid delivery plan");
+    const saved = await options.checkpoints?.load(key);
+    const { parts } = await sendUploadParts(fetcher, plan, data, key, options, saved);
+    done = await deliveryPost<Delivered>(fetcher, endpoint + "/complete", headers, { sha256, bytes, parts });
+  }
+  const receipt = done?.receipt;
+  if (!receipt || receipt.grant_id !== grant_id || receipt.project !== project || receipt.name !== name ||
+      receipt.media !== sha256 || receipt.bytes !== bytes) throw new Error("Delivery receipt does not match the grant and file");
+  await options.checkpoints?.clear(key);
+  return { grant_id, project, name, media: sha256, bytes };
+}
+
 const TERMINAL = new Set(["succeeded", "failed", "canceled"]);
 
 export class VidJutsu {
@@ -838,6 +972,23 @@ export class VidJutsu {
   mediaTranscript(hash: string) {
     return this.request("GET", `/media/${seg(hash)}/transcript`);
   }
+  /** Mint a short-lived grant for a single file in this project. Keep its token private. */
+  async createDeliveryGrant(project: string, request: DeliveryGrantRequest): Promise<DeliveryGrant> {
+    const { name, max_bytes, ttl_seconds, sha256 } = request;
+    deliveryScope(project, name, max_bytes);
+    if (ttl_seconds !== undefined && (!Number.isSafeInteger(ttl_seconds) || ttl_seconds < 60 || ttl_seconds > 14400)) {
+      throw new Error("Delivery lifetime must be 60 to 14400 seconds");
+    }
+    if (sha256 !== undefined && (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256))) throw new Error("Expected a SHA-256 digest");
+    const grant = checkedGrant(await deliveryPost<DeliveryGrant>(this.fetcher,
+      deliveryOrigin(this.baseUrl) + `/projects/${project}/delivery-grants`, this.headers(),
+      { name, max_bytes, ttl_seconds, sha256 }));
+    if (grant.project !== project || grant.name !== name || grant.max_bytes !== max_bytes) {
+      throw new Error("Delivery grant does not match the requested file");
+    }
+    return grant;
+  }
+
   createUpload(name: string, bytes: number, sha256: string, idempotencyKey?: string, project?: string) {
     return this.request<UploadPlan>("POST", "/uploads", { name, bytes, sha256, project }, idempotencyKey);
   }
@@ -903,39 +1054,10 @@ export class VidJutsu {
       }
     }
     const plan = resumed ?? await this.createUpload(name, bytes, sha256, `upload-${key}`, project);
-    const { upload_id, part_size, already_stored } = plan;
-    const count = already_stored ? 0 : Math.ceil(bytes / part_size);
-    if (!upload_id || (saved && saved.upload_id !== upload_id) || !Array.isArray(plan.parts) ||
-        plan.parts.length !== count || (!already_stored && (!Number.isSafeInteger(part_size) || part_size < 1)) ||
-        plan.parts.some((part, i) => part.number !== i + 1)) {
-      throw new VidJutsuError(502, "invalid_upload_plan", "Storage returned an inconsistent upload plan");
-    }
-    const parts = !already_stored && saved?.part_size === part_size ? [...saved.parts] : [];
-    if (parts.length > count || parts.some((part, i) => part.number !== i + 1 || !part.etag?.trim())) {
-      throw new Error("Invalid upload checkpoint. Start a fresh upload");
-    }
-    const parts_resumed = parts.length;
-    const save = () => checkpoints?.save(key, { upload_id, part_size, parts: [...parts] });
-    onProgress?.(already_stored ? "Bytes already stored" : `Upload ${upload_id} · ${parts_resumed} of ${count} parts resumed`);
-    await save();
-    try {
-      for (const part of plan.parts.slice(parts_resumed)) {
-        const start = (part.number - 1) * part_size;
-        const chunk = await readAsset(data, start, Math.min(part_size, bytes - start));
-        const response = await this.fetcher(part.url, {
-          method: "PUT", body: chunk as unknown as BodyInit, credentials: "omit", redirect: "error",
-        });
-        if (!response.ok) throw new VidJutsuError(response.status, "upload_part_failed", `part ${part.number} was refused`);
-        const etag = response.headers.get("etag");
-        if (!etag) throw new VidJutsuError(502, "upload_part_failed", `part ${part.number} returned no ETag`);
-        parts.push({ number: part.number, etag });
-        await save();
-        onProgress?.(`Sent part ${part.number} of ${count}`);
-      }
-    } catch (error) {
-      if (!checkpoints) await this.abortUpload(upload_id).catch(() => undefined);
-      throw error;
-    }
+    const { upload_id, already_stored } = plan;
+    const { parts, parts_resumed } = await sendUploadParts(
+      this.fetcher, plan, data, key, { checkpoints, onProgress }, saved, () => this.abortUpload(upload_id),
+    );
     // A lost response here may mean success. Never abort a completion of unknown outcome.
     const ingested = await this.completeUpload(upload_id, parts, { project, source });
     return { ingested, key, upload_id, sha256, already_stored, parts_resumed };
@@ -949,9 +1071,6 @@ export class VidJutsu {
       const sha256 = await assetDigest(data);
       byHash.set(sha256, data);
       refs.push({ path, sha256, bytes: data.byteLength });
-    }
-    if (kind === "blender" && refs.some(file => file.path === entry && file.bytes > 32 * 1024 ** 2)) {
-      options.onProgress?.("This source can be stored but its packed scene exceeds the 32 MiB render limit");
     }
     // Send hashes even for text. A restart asks storage only for bytes still missing.
     const plan = await this.graphicsFiles(refs);
@@ -980,6 +1099,7 @@ export class VidJutsu {
     return this.request<RegisteredMedia>("POST", `/projects/${seg(project)}/media`, body);
   }
   registerSource(project: string, body: { name: string; kind: SourceKind; bundle: string; entry?: string }) {
+    if (body.kind !== "browser" && body.kind !== "input") throw new Error("Choose a browser or input source");
     return this.request<RegisteredSource>("POST", `/projects/${seg(project)}/sources`, body);
   }
   sources(project: string) {
@@ -1056,6 +1176,7 @@ export class VidJutsu {
   }
   /** Enqueue an exact source version. Retry with the same inputs and a confirmed failed retry_attempt. */
   submitProduction(project: string, request: ProductionRequest) {
+    if (request?.kind !== "graphics") throw new Error("Only graphics jobs can be submitted here");
     return this.request<ProductionJob>("POST", `/projects/${seg(project)}/production`, request);
   }
   /** One compact status read across projects. */
@@ -1066,7 +1187,7 @@ export class VidJutsu {
     const projectsParam = ids.join(",");
     return this.request<{ jobs: ProductionStatus[] }>("GET", `/production/jobs${query({ projects: projectsParam })}`);
   }
-  /** Reconcile an uncertain submission before retrying. */
+  /** Finish pending registration of an existing result before retrying. */
   reconcileJob(jobId: string) {
     return this.request<ProductionJob>("POST", `/jobs/${seg(jobId)}/reconcile`);
   }
