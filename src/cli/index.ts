@@ -3,7 +3,7 @@
 // API's JSON on stdout; progress and prompts go to stderr.
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform, release } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -12,6 +12,7 @@ import { GRAPHICS_HELP, graphics } from "./graphics";
 import { checkSources, ingestAll } from "./ingest";
 import { PUBLISHING_COMMANDS, PUBLISHING_HELP, publishing } from "./publishing";
 import { tagFlags, tags } from "./tags";
+import { PRODUCTION_HELP, production, templateRef, uploadAsset } from "./production";
 import { VERSION } from "./version";
 
 const HELP = `vidjutsu ${VERSION}: video editing for agents, in the cloud.
@@ -33,7 +34,7 @@ Media
   ingest <file or https-url...> [--project <p>] [--concurrency <n>]
                                      Add files (uploaded straight to storage) and links to your
                                      library in one step; prints each one's media and sound ids
-  upload <file> [--name <name>] [--project <p>]   Upload one file under another name
+  upload <file> [--name <name>] [--project <p>] [--fresh]   Resume or upload media and verify the attachment
   url <hash> [--ttl <seconds>]       A time-limited download link
   preview <hash> [--project <p>] [--no-wait]      Make (or read) its proxy, filmstrip and waveform
   transcript <hash> [--project <p>] [--no-wait]   Make (or read) its transcript
@@ -43,7 +44,7 @@ Projects
                                      Your projects, most recently changed first (best match first with
                                      --search). Repeat --tag to filter: every key must match, any of a
                                      key's values; key=* means any value, key=ac* a value starting with ac
-  init <project> [--template <id>] [--tag <key=value>]...
+  init <project> [--template <id> | --project-template <name>@<version>] [--tag <key=value>]... [--key <idempotency key>]
                                      Create a project; its shot list columns come from the template;
                                      each --tag puts a label on it
   tags set <project> <key=value>... [--replace] | tags rm <project> <key>... | tags list [--key <k>] [--prefix <p>]
@@ -97,6 +98,8 @@ Bug reports
   bug <summary...> [--details <text>] [--project <p>] [--logs <file>] [--screenshot <png|jpg>] [--sentry <event_id>]
                                      Tell the VidJutsu team about a bug (free; only the team can read it)
 
+${PRODUCTION_HELP}
+
 ${GRAPHICS_HELP}
 
 ${PUBLISHING_HELP}
@@ -137,7 +140,7 @@ function parse(argv: string[]): Args {
   }
   return { positional, flags, all };
 }
-const BOOLEAN = new Set(["no-wait", "help", "version", "follow", "on", "off", "clear", "dry-run", "captions", "resolve", "replace", "keep", "links", "publish-now", "queued-from-profile", "draft", "replace-tags", "inactive"]);
+const BOOLEAN = new Set(["fresh", "no-wait", "help", "version", "follow", "on", "off", "clear", "dry-run", "captions", "resolve", "replace", "keep", "links", "publish-now", "queued-from-profile", "draft", "replace-tags", "inactive"]);
 
 function configPath(): string {
   const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -343,12 +346,13 @@ async function run(argv: string[]) {
       }
       return fail(`unknown billing action ${action}`);
     }
-    case "upload": {
-      const file = need(rest[0], "file");
-      const name = flag(args, "name") ?? basename(file);
-      say(`Uploading ${file}...`);
-      return print(await client().upload(name, new Uint8Array(readFileSync(file)), { project: flag(args, "project") }));
-    }
+    case "upload":
+      return uploadAsset(rest, args, { client, print, say, fail, need, flag });
+    case "manifest":
+    case "sources":
+    case "project-templates":
+    case "production":
+      return production(command, rest, args, { client, print, say, fail, need, flag });
     case "ingest": {
       const problem = checkSources(rest);
       if (problem) fail(problem);
@@ -391,8 +395,14 @@ async function run(argv: string[]) {
         }),
       );
     case "init":
+      if (args.flags["project-template"] === true) fail("Use --project-template <name>@<version>");
       return print(
-        await client().init(need(rest[0], "project"), { template: flag(args, "template"), tags: tagFlags(args, fail, false) }),
+        await client().init(need(rest[0], "project"), {
+          template: flag(args, "template"),
+          project_template: templateRef(flag(args, "project-template")),
+          tags: tagFlags(args, fail, false),
+          idempotencyKey: flag(args, "key"),
+        }),
       );
     case "tags":
       return tags(rest, args, { client, print, say, fail, need, flag });
